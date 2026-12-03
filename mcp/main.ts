@@ -33,6 +33,8 @@ async function call(method:string,path:string,body?:unknown){
 }
 server.registerTool('list_projects',{description:'Lister les projets accessibles à cet assistant.',inputSchema:{},annotations:{readOnlyHint:true}},()=>call('GET',''));
 server.registerTool('read_project',{description:'Lire la description, le backlog, la mémoire et les revues d’un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId));
+server.registerTool('read_alerts',{description:'Consulter les alertes et les préférences de surveillance d’un projet autorisé.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/alerts'));
+server.registerTool('read_git_activity',{description:'Lire les dépôts et les derniers événements GitHub importés pour un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/github'));
 server.registerTool('project_report',{description:'Lister les réalisations, blocages, décisions attendues et preuves récentes.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/report'));
 server.registerTool('update_project',{description:'Mettre à jour la description et la prochaine action d’un projet existant.',inputSchema:{projectId:id, changes:z.strictObject({name:title.optional(),description:details.min(1).optional(),nextAction:details.optional(),links:details.optional()})}},({projectId,changes})=>call('PATCH','/'+projectId,changes));
 const epicData=z.strictObject({name:title,goal:details.optional(),criteria:details.optional(),priority:z.enum(priorities).optional()});

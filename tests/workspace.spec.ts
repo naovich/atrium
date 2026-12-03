@@ -113,3 +113,84 @@ test('passage de relais MCP et droits par projet', async ({request})=>{
     expect(deny.status()).toBe(403);
   } finally { await client.close(); }
 });
+
+test('GitHub facultatif, webhook signé et timeline sans doublon', async ({page,request})=>{
+  const {createHmac}=await import('node:crypto');
+  const projectId='7bdf375d-58c5-476b-ae95-7c4c117cd4bb';
+  const base='/api/projects/'+projectId+'/github';
+  expect((await request.get(base,{headers:auth})).status()).toBe(200);
+  await page.goto('/');
+  await page.getByLabel('Clé d’accès').fill('atrium-pilot-test-key-not-production');
+  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  await page.getByRole('button',{name:/Projet de test pour assistants/}).click();
+  await page.getByRole('button',{name:'Activité Git'}).click();
+  await page.getByLabel('Dépôt GitHub (propriétaire/nom)').fill('demo/atrium-test');
+  await page.getByRole('button',{name:'Relier le dépôt'}).click();
+  await expect(page.getByRole('link',{name:'demo/atrium-test'})).toBeVisible();
+
+  const repo={full_name:'Demo/Atrium-Test'};
+  const now='2026-12-03T12:05:00Z', old='2026-12-03T12:00:00Z';
+  const send=async (event:string,payload:unknown,bad=false)=>{
+    const data=JSON.stringify(payload);
+    const signature=createHmac('sha256','atrium-test-webhook-secret-123456789').update(data).digest('hex');
+    return request.post('/api/webhooks/github',{data,headers:{
+      'content-type':'application/json','x-github-event':event,
+      'x-hub-signature-256':'sha256='+(bad?'0'.repeat(64):signature),
+    }});
+  };
+  const push={repository:repo,ref:'refs/heads/main',commits:[{id:'a'.repeat(40),message:'Premier commit',timestamp:now}]};
+  expect((await send('push',push,true)).status()).toBe(401);
+  expect((await send('push',push)).status()).toBe(200);
+  expect((await send('push',push)).status()).toBe(200);
+  expect((await send('push',{...push,ref:'refs/heads/other',commits:[{...push.commits[0],id:'b'.repeat(40)}]})).status()).toBe(200);
+  expect((await send('pull_request',{repository:repo,action:'closed',pull_request:{number:39,title:'Correctif',state:'closed',updated_at:now}})).status()).toBe(200);
+  expect((await send('pull_request',{repository:repo,action:'opened',pull_request:{number:39,title:'Correctif',state:'open',updated_at:old}})).status()).toBe(200);
+  expect((await send('workflow_run',{repository:repo,workflow_run:{id:123,name:'Tests principaux',conclusion:'failure',updated_at:now}})).status()).toBe(200);
+  const observed=await request.get(base,{headers:auth});
+  const data=await observed.json();
+  expect(data.events).toHaveLength(3);
+  expect(data.events).toEqual(expect.arrayContaining([
+    expect.objectContaining({kind:'commit',title:'Premier commit'}),
+    expect.objectContaining({kind:'pull_request',status:'closed'}),
+    expect.objectContaining({kind:'ci',status:'failure'}),
+  ]));
+  await page.getByRole('button',{name:'Fiche projet'}).click();
+  await page.getByRole('button',{name:'Activité Git'}).click();
+  await expect(page.getByText('Fermée sans fusion')).toBeVisible();
+  await expect(page.getByRole('link',{name:'Tests principaux'})).toHaveAttribute('href','https://github.com/demo/atrium-test/actions/runs/123');
+});
+
+test('surveillance des décisions, blocages et échecs CI sans répétition', async ({request,page})=>{
+  const {createHmac}=await import('node:crypto');
+  const id='7bdf375d-58c5-476b-ae95-7c4c117cd4bb',base='/api/projects/'+id;
+  await page.goto('/');
+  await page.getByLabel('Clé d’accès').fill('atrium-pilot-test-key-not-production');
+  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  await page.getByRole('button',{name:/Projet de test pour assistants/}).click();
+  await page.getByRole('button',{name:'Alertes',exact:true}).click();
+  await page.getByLabel('Nouvelle tâche bloquée').check();
+  await page.getByLabel('Décision demandée').check();
+  await page.getByLabel('Échec CI (événement GitHub reçu)').check();
+  await page.getByRole('button',{name:'Enregistrer les préférences'}).click();
+  await expect(page.getByRole('status')).toContainText('Préférences enregistrées');
+  const created=await request.post(base+'/tasks',{headers:auth,data:{name:'Clarifier la décision',blocked:true,needsDecision:true}});
+  expect(created.status()).toBe(201);
+  const task=await created.json() as {id:string};
+  expect((await request.patch(base+'/tasks/'+task.id,{headers:auth,data:{blocked:true,needsDecision:true}})).status()).toBe(200);
+  expect((await request.post(base+'/github',{headers:auth,data:{name:'demo/notify'}})).status()).toBe(201);
+  const data=JSON.stringify({repository:{full_name:'demo/notify'},workflow_run:{id:45,name:'Contrôles',conclusion:'failure',updated_at:'2026-12-03T12:06:00Z'}});
+  const signature=createHmac('sha256','atrium-test-webhook-secret-123456789').update(data).digest('hex');
+  for(let i=0;i<2;i++)expect((await request.post('/api/webhooks/github',{data,headers:{
+    'content-type':'application/json','x-github-event':'workflow_run','x-hub-signature-256':'sha256='+signature
+  }})).status()).toBe(200);
+  await page.getByRole('button',{name:'Actualiser'}).click();
+  await expect(page.getByRole('button',{name:'Marquer comme lue'})).toHaveCount(3);
+  await page.getByRole('button',{name:'Marquer comme lue'}).first().click();
+  await expect(page.getByRole('button',{name:'Marquer comme lue'})).toHaveCount(2);
+  await page.getByLabel('Nouvelle tâche bloquée').uncheck();
+  await page.getByRole('button',{name:'Enregistrer les préférences'}).click();
+  await expect(page.getByRole('status')).toContainText('Préférences enregistrées');
+  expect((await request.post(base+'/tasks',{headers:auth,data:{name:'Bloquée sans notification',blocked:true}})).status()).toBe(201);
+  const feed=await (await request.get(base+'/alerts',{headers:auth})).json();
+  expect(feed.alerts).toHaveLength(3);
+});

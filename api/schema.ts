@@ -1,4 +1,4 @@
-import { boolean, index, pgEnum, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, index, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { priorities, stages } from '../shared/model';
 
 export const priority = pgEnum('priority', priorities);
@@ -36,3 +36,26 @@ export const projectMemory = pgTable('project_memory', {
   source:text('source').default('').notNull(), author:text('author').notNull(), createdAt:time(),
 }, t=>[index('memory_project_idx').on(t.projectId)]);
 
+
+export const repositories = pgTable('repositories', {
+  id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
+  name:text('name').notNull(), branch:text('branch').notNull(), private:boolean('private').default(true).notNull(),
+  lastSyncAt:timestamp('last_sync_at',{withTimezone:true}),
+},t=>[uniqueIndex('repo_project_name_unique').on(t.projectId,t.name),index('repo_name_idx').on(t.name)]);
+export const gitEvents = pgTable('git_events', {
+  id:uuid('id').defaultRandom().primaryKey(), repoId:uuid('repo_id').notNull().references(()=>repositories.id,{onDelete:'cascade'}),
+  sourceKey:text('source_key').notNull(), kind:text('kind').notNull(), title:text('title').notNull(), link:text('link').notNull(),
+  status:text('status').notNull(), ref:text('ref'), occurredAt:timestamp('occurred_at',{withTimezone:true}).notNull(),
+},t=>[uniqueIndex('repo_source_key_unique').on(t.repoId,t.sourceKey),index('repo_event_time_idx').on(t.repoId,t.occurredAt)]);
+
+export const watches = pgTable('project_watches', {
+  projectId:uuid('project_id').primaryKey().references(()=>projects.id,{onDelete:'cascade'}),
+  taskBlocked:boolean('task_blocked').default(false).notNull(),
+  decisionNeeded:boolean('decision_needed').default(false).notNull(),
+  ciFailure:boolean('ci_failure').default(false).notNull(),
+},t=>[]);
+export const alerts = pgTable('project_alerts', {
+  id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
+  eventKey:text('event_key').notNull(), kind:text('kind').notNull(), title:text('title').notNull(),
+  read:boolean('read').default(false).notNull(), createdAt:time(),
+},t=>[uniqueIndex('alert_project_event_once').on(t.projectId,t.eventKey),index('alerts_project_time_idx').on(t.projectId,t.createdAt)]);

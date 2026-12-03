@@ -16,7 +16,7 @@ export default defineConfig({
   },
   webServer:[
     { command:'npm run start:api', url:'http://127.0.0.1:3000/api/projects', timeout:35000,
-      env:{NODE_ENV:'test',ATRIUM_TEST_DB:'memory',ATRIUM_ACCESS_KEY:'atrium-pilot-test-key-not-production',ATRIUM_AGENT_CREDENTIALS:agents} },
+      env:{NODE_ENV:'test',ATRIUM_TEST_DB:'memory',ATRIUM_ACCESS_KEY:'atrium-pilot-test-key-not-production',ATRIUM_AGENT_CREDENTIALS:agents,GITHUB_WEBHOOK_SECRET:'atrium-test-webhook-secret-123456789'} },
     { command:'npm run dev:web -- --port 4173 --strictPort', url:'http://127.0.0.1:4173', timeout:35000 },
   ],
 });

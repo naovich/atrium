@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { priorities, stages, stageLabels, type Epic, type Project, type Task, type Workspace } from '../shared/model';
+import { priorities, stages, stageLabels, type AlertFeed, type Epic, type GitActivity, type Project, type Repository, type Task, type Workspace } from '../shared/model';
 import './theme.css';
 
-type View = 'portfolio'|'project'|'backlog'|'board'|'memory';
+type View = 'portfolio'|'project'|'backlog'|'board'|'memory'|'git'|'alerts';
 type Editor = {kind:'project';item?:Project}|{kind:'epic';item?:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory'};
-const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire'};
+const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire', git:'Activité Git', alerts:'Alertes'};
 const pLabels={high:'Haute',normal:'Normale',low:'Basse'};
 const kindLabels={decision:'Décision',finding:'Constat',blocker:'Blocage'};
 function str(data:FormData,key:string){ return String(data.get(key)??'').trim(); }
@@ -86,6 +86,8 @@ function App(){
   const [view,setView]=useState<View>('portfolio'), [editor,setEditor]=useState<Editor|null>(null);
   const [error,setError]=useState(''),[editError,setEditError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
   const [search,setSearch]=useState(''),[epicFilter,setEpicFilter]=useState('all'), [theme,setTheme]=useState(()=>localStorage.getItem('atrium-theme')==='light'?'light':'dark');
+  const [alerts,setAlerts]=useState<AlertFeed|null>(null),[alertError,setAlertError]=useState(''),[alertBusy,setAlertBusy]=useState(false),[alertNotice,setAlertNotice]=useState('');
+  const [git,setGit]=useState<GitActivity|null>(null),[gitBusy,setGitBusy]=useState(false),[gitError,setGitError]=useState(''),[gitNotice,setGitNotice]=useState('');
   const [report,setReport]=useState<{completed:{title:string;proof:string}[];blocked:{title:string;proof:string}[];needsDecision:{title:string;proof:string}[]}|null>(null);
   useEffect(()=>{document.documentElement.dataset.theme=theme; localStorage.setItem('atrium-theme',theme);},[theme]);
   async function api<T>(path:string,method='GET',body?:unknown,credential=key):Promise<T>{
@@ -100,7 +102,7 @@ function App(){
     try{setProjects(await api<Project[]>('/projects','GET',undefined,value));setKey(value);}catch(e){setError((e as Error).message);}finally{setLoading(false);}
   }
   async function selectProject(id:string,next:View='project'){
-    setLoading(true);setError('');setReport(null);
+    setLoading(true);setError('');setReport(null);setGit(null);setGitNotice('');setAlerts(null);setAlertNotice('');
     try{setWorkspace(await api<Workspace>('/projects/'+id));setView(next);setEpicFilter('all');}catch(e){setError((e as Error).message);}finally{setLoading(false);}
   }
   function edit(value:Editor){setEditError('');setEditor(value);}
@@ -139,6 +141,53 @@ function App(){
     if(!workspace)return;setError('');
     try{setReport(await api<NonNullable<typeof report>>('/projects/'+workspace.project.id+'/report'));}catch(e){setError((e as Error).message);}
   }
+  async function loadGit(projectId:string){
+    setGitError('');
+    try{setGit(await api<GitActivity>('/projects/'+projectId+'/github'));}
+    catch(e){setGitError((e as Error).message);}
+  }
+  async function linkGit(e:FormEvent<HTMLFormElement>){
+    e.preventDefault(); if(!workspace||gitBusy)return;
+    const projectId=workspace.project.id;
+    const form=e.currentTarget, values=new FormData(form);
+    setGitBusy(true);setGitError('');setGitNotice('');
+    try{
+      await api('/projects/'+projectId+'/github','POST',{name:str(values,'repo'),branch:str(values,'branch')||'main'});
+      form.reset();setGitNotice('Dépôt relié. Lance une synchronisation pour importer son activité.');await loadGit(projectId);
+    }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
+  }
+  async function gitAction(repo:Repository,action:'sync'|'detach'){
+    if(!workspace||gitBusy)return;
+    if(action==='detach'&&!window.confirm('Délier ce dépôt et retirer sa timeline importée ? Les tâches et les notes restent intactes.'))return;
+    const projectId=workspace.project.id;
+    setGitBusy(true);setGitError('');setGitNotice('');
+    try{
+      const data=await api<{imported?:number}>('/projects/'+projectId+'/github/'+repo.id+(action==='sync'?'/sync':''),action==='sync'?'POST':'DELETE');
+      setGitNotice(action==='sync'?((data.imported??0)+' événements lus. La timeline est à jour.'):'Dépôt délié.');await loadGit(projectId);
+    }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
+  }
+  async function loadAlerts(projectId:string){
+    setAlertError('');
+    try{setAlerts(await api<AlertFeed>('/projects/'+projectId+'/alerts'));}
+    catch(e){setAlertError((e as Error).message);}
+  }
+  async function saveWatch(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();if(!workspace||alertBusy)return;
+    const values=new FormData(e.currentTarget),projectId=workspace.project.id;
+    setAlertBusy(true);setAlertNotice('');setAlertError('');
+    try{
+      await api('/projects/'+projectId+'/alerts/settings','PATCH',{
+        taskBlocked:values.has('taskBlocked'),decisionNeeded:values.has('decisionNeeded'),ciFailure:values.has('ciFailure'),
+      });
+      setAlertNotice('Préférences enregistrées.');await loadAlerts(projectId);
+    }catch(e){setAlertError((e as Error).message);}finally{setAlertBusy(false);}
+  }
+  async function readAlert(alertId:string){
+    if(!workspace)return;
+    const projectId=workspace.project.id;
+    try{await api('/projects/'+projectId+'/alerts/'+alertId+'/read','PATCH');await loadAlerts(projectId);}
+    catch(e){setAlertError((e as Error).message);}
+  }
   async function toggleArchive(){
     if(!workspace)return;setError('');
     try{
@@ -162,9 +211,9 @@ function App(){
       <div className="brand"><span className="brand-mark" aria-hidden="true">▥</span><strong>Atrium</strong></div>
       <p className="sidebar-label">ESPACE DE TRAVAIL</p>
       <nav aria-label="Navigation principale">
-        {(Object.keys(viewLabels) as View[]).map((v,i)=><button key={v} disabled={!key||(v!=='portfolio'&&!workspace)} aria-current={v===view?'page':undefined} onClick={()=>setView(v)}><span aria-hidden="true">{['⌂','◇','≡','▥','○'][i]}</span>{viewLabels[v]}</button>)}
+        {(Object.keys(viewLabels) as View[]).map((v,i)=><button key={v} disabled={!key||(v!=='portfolio'&&!workspace)} aria-current={v===view?'page':undefined} onClick={()=>{setView(v);if(v==='git'&&workspace){setGitNotice('');void loadGit(workspace.project.id);}if(v==='alerts'&&workspace){setAlertNotice('');void loadAlerts(workspace.project.id);}}}><span aria-hidden="true">{['⌂','◇','≡','▥','○','↗','◉'][i]}</span>{viewLabels[v]}</button>)}
       </nav>
-      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{key&&<button className="text-button" onClick={()=>{setKey('');setProjects([]);setWorkspace(null);setView('portfolio');setReport(null);}}>Verrouiller</button>}</div>
+      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{key&&<button className="text-button" onClick={()=>{setKey('');setProjects([]);setWorkspace(null);setView('portfolio');setReport(null);setGit(null);}}>Verrouiller</button>}</div>
     </aside>
     <main className="main">
       {!key?<section className="panel login">
@@ -172,8 +221,8 @@ function App(){
         <form onSubmit={login}><Field name="key" label="Clé d’accès" kind="password" required/><button className="primary" disabled={loading}>{loading?'Connexion…':'Ouvrir Atrium'}</button></form>
         {error&&<p role="alert" className="notice failure">{error}</p>}
       </section>:<>
-        <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name:viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
-        {view==='portfolio'?<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>:view==='project'?<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>:view==='backlog'?<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>:view==='board'?<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>:<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>}</header>
+        <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name:viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
+        {view==='portfolio'?<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>:view==='project'?<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>:view==='backlog'?<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>:view==='board'?<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>:view==='memory'?<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>:null}</header>
         {error&&<p className="notice failure" role="alert">{error}</p>}{loading&&<p role="status">Chargement…</p>}
         {view==='portfolio'&&<>
           <div className="metrics"><section className="panel"><span>Projets actifs</span><strong>{projects.filter(p=>!p.archived).length}</strong></section><section className="panel"><span>Archivés</span><strong>{projects.filter(p=>p.archived).length}</strong></section></div>
@@ -200,6 +249,51 @@ function App(){
         {view==='board'&&workspace&&<>
           <div className="board-filter"><label className="field">Filtrer par epic<select value={epicFilter} onChange={e=>setEpicFilter(e.target.value)}><option value="all">Tous les epics</option><option value="none">À classer</option>{workspace.epics.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
           <div className="board">{stages.map(s=><section key={s} className={'column '+s} aria-label={stageLabels[s]}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(drawTask)}</section>)}</div>
+        </>}
+        {view==='git'&&workspace&&<>
+          <section className="panel" aria-labelledby="github-links"><h2 id="github-links">Dépôts GitHub</h2>
+            <p>Cette intégration est facultative. Elle ne modifie ni les dépôts ni les branches.</p>
+            <form className="actions repo-form" onSubmit={linkGit}>
+              <Field label="Dépôt GitHub (propriétaire/nom)" name="repo" required/>
+              <Field label="Branche de référence" name="branch" value="main"/>
+              <button type="submit" className="primary" disabled={gitBusy}>Relier le dépôt</button>
+            </form>
+            {gitError&&<p role="alert" className="notice failure">{gitError}</p>}
+            {gitNotice&&<p role="status">{gitNotice}</p>}
+            {git?.repositories.map(repo=><div key={repo.id} className="repo-row">
+              <div><a className="text-button" href={'https://github.com/'+repo.name} target="_blank" rel="noreferrer">{repo.name}</a><p>{repo.branch} · {repo.lastSyncAt?'Dernière lecture : '+new Date(repo.lastSyncAt).toLocaleString('fr-FR'):'Pas encore synchronisé'}</p></div>
+              <div className="actions"><button className="soft" onClick={()=>void gitAction(repo,'sync')} disabled={gitBusy}>Synchroniser</button><button className="text-button" onClick={()=>void gitAction(repo,'detach')} disabled={gitBusy}>Délier</button></div>
+            </div>)}
+          </section>
+          <section className="panel" aria-labelledby="github-timeline"><h2 id="github-timeline">Chronologie GitHub</h2>
+            {!git?.events.length&&<p className="empty">Aucun événement importé.</p>}
+            {git?.events.map(event=>{
+              const repo=git.repositories.find(r=>r.id===event.repoId);
+              const states: Record<string,string>={pushed:'Commit poussé',open:'PR ouverte',draft:'PR en brouillon',closed:'Fermée sans fusion',merged:'Fusionnée',success:'Réussie',failure:'En échec',completed:'Terminée',queued:'En attente',in_progress:'En cours',cancelled:'Annulée',action_required:'Action requise'};
+              return <article className="repo-row" key={event.id}>
+                <div><a className="text-button" href={event.link} target="_blank" rel="noreferrer">{event.title}</a><p>{repo?.name} · {new Date(event.occurredAt).toLocaleString('fr-FR')}{event.ref?' · '+event.ref:''}</p></div>
+                <span className={'badge '+(event.status==='success'||event.status==='merged'?'success':event.status==='failure'||event.status==='closed'?'warning':'')}>{states[event.status]??event.status}</span>
+              </article>;
+            })}
+          </section>
+        </>}
+        {view==='alerts'&&workspace&&<>
+          <section className="panel"><h2>Surveillance du projet</h2>
+            <p>Les alertes sont enregistrées ici, sans envoi externe. Décoche une option pour arrêter le suivi correspondant.</p>
+            {alerts&&<form className="watch-form" key={Object.values(alerts.settings).join('-')} onSubmit={saveWatch}>
+              <label><input type="checkbox" name="taskBlocked" defaultChecked={alerts.settings.taskBlocked}/> Nouvelle tâche bloquée</label>
+              <label><input type="checkbox" name="decisionNeeded" defaultChecked={alerts.settings.decisionNeeded}/> Décision demandée</label>
+              <label><input type="checkbox" name="ciFailure" defaultChecked={alerts.settings.ciFailure}/> Échec CI (événement GitHub reçu)</label>
+              <button className="primary" type="submit" disabled={alertBusy}>Enregistrer les préférences</button>
+            </form>}
+            {alertError&&<p role="alert" className="notice failure">{alertError}</p>}
+            {alertNotice&&<p role="status">{alertNotice}</p>}
+          </section>
+          <section className="panel"><div className="section-head"><h2>Alertes reçues</h2><button className="soft" onClick={()=>void loadAlerts(workspace.project.id)}>Actualiser</button></div>
+            {!alerts?.alerts.length&&<p className="empty">Aucune alerte.</p>}
+            {alerts?.alerts.map(a=><article className="repo-row" key={a.id}><div><strong>{a.title}</strong><p>{new Date(a.createdAt).toLocaleString('fr-FR')}</p></div>
+            {a.read?<span className="badge">Lue</span>:<button className="text-button" onClick={()=>void readAlert(a.id)}>Marquer comme lue</button>}</article>)}
+          </section>
         </>}
         {view==='memory'&&workspace&&<section className="panel memory">
           {workspace.memory.length===0?<p className="empty">Aucune note pour ce projet.</p>:workspace.memory.map(m=><article key={m.id}><span className="badge">{kindLabels[m.kind]}</span><h2>{m.title}</h2><p className="preserve">{m.notes}</p>{m.source&&<p className="preserve">Source : {m.source}</p>}<small>{m.author} · {new Date(m.createdAt).toLocaleDateString('fr-FR')}</small></article>)}

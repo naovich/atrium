@@ -1,10 +1,11 @@
 import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { priorities, stages } from '../shared/model';
 import { epics, projectMemory, projects, reviews, tasks } from './schema';
 import { Storage } from './storage';
+import { Alerts } from './alerts';
 
 const uuid = z.uuid();
 const title = z.string().trim().min(1).max(160);
@@ -64,7 +65,7 @@ export class AccessGuard implements CanActivate {
 @Controller('projects')
 @UseGuards(AccessGuard)
 export class AtriumController {
-  constructor(private readonly storage:Storage) {}
+  constructor(private readonly storage:Storage,private readonly alerts:Alerts) {}
   private get db() { return this.storage.db; }
   private async loadProject(id:string) {
     const [project] = await (await this.db).select().from(projects).where(eq(projects.id,parse(uuid,id))).limit(1);
@@ -89,6 +90,11 @@ export class AtriumController {
     }
   }
 
+  private async alertOnTask(current:typeof tasks.$inferSelect, before?:typeof tasks.$inferSelect){
+    const marker=Date.now().toString(36)+'-'+randomUUID();
+    if(current.blocked&&!before?.blocked)await this.alerts.emit(current.projectId,'taskBlocked','task:'+current.id+':block:'+marker,current.name+' est bloquée.');
+    if(current.needsDecision&&!before?.needsDecision)await this.alerts.emit(current.projectId,'decisionNeeded','task:'+current.id+':decision:'+marker,current.name+' attend une décision.');
+  }
   @Get() async list(@Req() req:AtriumRequest) {
     return (await this.db).select().from(projects).where(req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds)).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
   }
@@ -143,6 +149,7 @@ export class AtriumController {
     const data=parse(taskInput,body);
     await this.checkEpic(id,data.epicId); this.checkDone(data);
     const [saved]=await (await this.db).insert(tasks).values({...data,projectId:id}).returning();
+    await this.alertOnTask(saved);
     return saved;
   }
   @Patch(':projectId/tasks/:taskId') async updateTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown) {
@@ -152,6 +159,7 @@ export class AtriumController {
     if (!Object.keys(data).length) throw new BadRequestException('Aucune modification.');
     await this.checkEpic(id,data.epicId); this.checkDone({...current,...data});
     const [saved]=await (await this.db).update(tasks).set(data).where(and(eq(tasks.id,taskId),eq(tasks.projectId,id))).returning();
+    await this.alertOnTask(saved,current);
     return saved;
   }
   @Post(':projectId/tasks/:taskId/reviews') async review(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown) {

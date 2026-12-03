@@ -4,12 +4,15 @@ import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AtriumController, AccessGuard } from './projects';
 import { Storage } from './storage';
+import { GitHub, GitHubController, WebhookController } from './github';
+import { Alerts } from './alerts';
+import { AlertsController } from './alerts.controller';
 
-@Module({ controllers:[AtriumController], providers:[Storage, AccessGuard] })
+@Module({ controllers:[AtriumController,GitHubController,WebhookController,AlertsController], providers:[Storage,AccessGuard,GitHub,Alerts] })
 class AtriumModule {}
 
 async function start() {
-  const app = await NestFactory.create(AtriumModule, { bodyParser:true });
+  const app = await NestFactory.create(AtriumModule, { rawBody:true });
   app.enableShutdownHooks();
   app.setGlobalPrefix('api');
   await app.get(Storage).db;

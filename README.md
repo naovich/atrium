@@ -28,7 +28,7 @@ Le premier pilote se fera avec **Alix** sur **Shenron** : lire le contexte depui
 
 ## État du dépôt
 
-La branche principale est `main`. Cette branche contient la première tranche locale : projets, epics, tâches, revues humaines, mémoire et compte rendu. Un serveur MCP local avec droits par projet est disponible. L’intégration GitHub et la connexion d’Alix depuis son chat restent à venir.
+La branche principale est `main`. Cette branche contient la première tranche locale : projets, epics, tâches, revues humaines, mémoire et compte rendu. Un serveur MCP local avec droits par projet est disponible. La lecture GitHub et les alertes internes sont disponibles après configuration. La connexion d’Alix depuis son chat reste à valider sur une instance accessible.
 
 - [Lancer et tester Atrium](DEVELOPMENT.md)
 - [Backlog produit et technique](BACKLOG.md)

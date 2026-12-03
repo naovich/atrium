@@ -106,3 +106,10 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
 @media(max-width:1030px){ .board{ grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:700px){ .app{ grid-template-columns:1fr; } .sidebar{height:auto;position:static;border-right:0;border-bottom:1px solid var(--ui-border);gap:.4rem;} .sidebar nav{flex-direction:row;overflow:auto;} .sidebar nav button{white-space:nowrap;} .sidebar-label{display:none;} .sidebar-end{display:flex;justify-content:space-between;} .split,.board{grid-template-columns:1fr;} .project-row{grid-template-columns:auto minmax(0,1fr) auto;gap:.6rem;} .project-next{grid-column:2;} }
 
+
+.repo-form { align-items:end; }
+.repo-form .field:first-child { flex:1 1 235px; }
+.repo-row { @apply flex flex-wrap items-center justify-between gap-3 rounded-control border border-line p-3; }
+.repo-row p { @apply text-sm; overflow-wrap:anywhere; }
+
+.watch-form { display:grid; gap:.7rem; justify-items:start; }

@@ -1,6 +1,6 @@
 # Développer Atrium localement
 
-Cette première tranche inclut projets avec ou sans liens manuels, epics, backlog, tableau, critères de fin, revue humaine facultative historisée, mémoire et compte rendu. L’interface et l’API partagent un stockage PostgreSQL. Un serveur MCP local expose les opérations de suivi avec des droits par projet. GitHub, les notifications, l’authentification multi-utilisateur et la connexion de l’Alix de ce chat à une instance hébergée restent à implémenter.
+Cette première tranche inclut projets avec ou sans liens manuels, epics, backlog, tableau, critères de fin, revue humaine facultative historisée, mémoire et compte rendu. L’interface et l’API partagent un stockage PostgreSQL. Un serveur MCP local expose les opérations de suivi avec des droits par projet. L’intégration GitHub en lecture seule et les alertes dans Atrium sont disponibles. La connexion de l’Alix de ce chat, les notifications externes et l’authentification multi-utilisateur restent à valider ou à implémenter.
 
 ## Démarrage
 
@@ -29,3 +29,12 @@ Modifier web/theme.css pour ajuster les rôles visuels. Les composants consommen
 4. Appeler list_projects, puis read_project ou project_report. Un assistant editor peut créer/modifier un epic ou une tâche et consigner un résultat. Le nom d’auteur de ses entrées mémoire est attribué côté serveur. Un assistant reader ne peut rien modifier. Les deux ne voient que les projets autorisés et ne peuvent pas ajouter une revue humaine.
 
 Ce transport MCP est local (stdio). Il ne signifie pas que ce chat est déjà connecté à Atrium. Le pilote réel demandera une instance accessible et une connexion autorisée ; l’application locale n’est pas à publier telle quelle.
+
+## Relier GitHub (facultatif)
+
+1. Dans la fiche d’un projet, ouvrir Activité Git et relier un dépôt (propriétaire/nom) et une branche de référence.
+2. Cliquer sur Synchroniser pour charger jusqu’à dix commits de la branche, dix PR récentes et dix exécutions Actions. Pour un dépôt privé, configurer au serveur GITHUB_READ_TOKEN avec un accès en lecture aux contenus, aux pull requests et aux actions du dépôt. Ne pas mettre ce jeton dans le front ni dans Git.
+3. Pour la mise à jour automatique, configurer un webhook JSON GitHub pointant vers /api/webhooks/github sur une instance HTTPS autorisée. Configurer le même secret aléatoire côté serveur (GITHUB_WEBHOOK_SECRET) et côté GitHub. Événements : push, pull_request, workflow_run et, si nécessaire, check_run. Une API lancée uniquement sur localhost ne reçoit pas les notifications de GitHub.
+4. Dans Alertes, activer les événements à suivre. Les nouveaux blocages, décisions attendues et échecs CI reçus sont enregistrés dans l’application. Les alertes ne sont pas envoyées par e-mail ou dans ChatGPT. L’import manuel historique n’envoie pas d’alertes. Désactiver le suivi à tout moment en décochant ses options.
+
+Références : [événements GitHub](https://docs.github.com/en/webhooks/webhook-events-and-payloads) et [validation des signatures](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries).

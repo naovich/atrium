@@ -10,3 +10,10 @@ export interface Review { id:string; taskId:string; reviewer:string; verdict:'ap
 export interface Memory { id:string; projectId:string; kind:'decision'|'finding'|'blocker'; title:string; notes:string; source:string; author:string; createdAt:string }
 export interface Workspace { project:Project; epics:Epic[]; tasks:Task[]; reviews:Review[]; memory:Memory[] }
 
+
+export interface Repository { id:string; projectId:string; name:string; branch:string; private:boolean; lastSyncAt:string|null }
+export interface GitEvent { id:string; repoId:string; kind:'commit'|'pull_request'|'ci'; title:string; link:string; status:string; ref:string|null; occurredAt:string }
+export interface GitActivity { repositories:Repository[]; events:GitEvent[] }
+export interface WatchSettings { taskBlocked:boolean; decisionNeeded:boolean; ciFailure:boolean }
+export interface Alert { id:string; kind:string; title:string; read:boolean; createdAt:string }
+export interface AlertFeed { settings:WatchSettings; alerts:Alert[] }
