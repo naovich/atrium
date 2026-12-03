@@ -36,8 +36,9 @@ function jwt(app:Credentials){
 }
 export const githubManifest=(origin:string)=>({
   name:'Atrium Pilot '+randomBytes(3).toString('hex'),url:origin,redirect_url:origin+path,setup_url:origin+'/?github=installed',
-  // GitHub requires the URL when hook_attributes is present, even with delivery disabled.
-  public:false,hook_attributes:{url:origin+'/api/webhooks/github',active:false},default_permissions:perms,default_events:[],request_oauth_on_install:false,
+  // GitHub validates reachability even for a disabled webhook. Use GitHub's own public URL
+  // as a placeholder, never open a tunnel or enable webhook delivery for this local pilot.
+  public:false,hook_attributes:{url:'https://github.com/',active:false},default_permissions:perms,default_events:[],request_oauth_on_install:false,
   description:'Synchronisation en lecture seule des commits, pull requests et vérifications CI.'
 });
 @Injectable()
