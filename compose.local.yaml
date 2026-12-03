@@ -3,6 +3,7 @@ services:
   app:
     environment:
       ATRIUM_ACCESS_KEY: ""
+      ATRIUM_LOCAL_OWNER_NAME: "${ATRIUM_LOCAL_OWNER_NAME:-Utilisateur local}"
       ATRIUM_LOCAL_ORIGIN: "http://127.0.0.1:${ATRIUM_LOCAL_PORT:-3000}"
       ATRIUM_GITHUB_APP_DIR: /var/lib/atrium
     volumes:

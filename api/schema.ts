@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, index, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
-import { priorities, stages } from '../shared/model';
+import { boolean, check, index, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange } from '../shared/model';
 
 export const priority = pgEnum('priority', priorities);
 export const stage = pgEnum('task_stage', stages);
@@ -33,6 +33,13 @@ export const tasks = pgTable('tasks', {
   priority:priority('priority').default('normal').notNull(), status:stage('status').default('todo').notNull(),
   blocked:boolean('blocked').default(false).notNull(), needsDecision:boolean('needs_decision').default(false).notNull(), createdAt:time(),
 }, t=>[index('tasks_project_idx').on(t.projectId)]);
+export const taskAudit = pgTable('task_audit',{
+  id:uuid('id').defaultRandom().primaryKey(), taskId:uuid('task_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),
+  actorName:text('actor_name').notNull(), source:text('source').$type<TaskAuditSource>().notNull(),
+  kind:text('kind').$type<TaskAuditKind>().notNull(),
+  changes:jsonb('changes').$type<Record<string,TaskChange>>().notNull(),
+  createdAt:timestamp('created_at',{withTimezone:true}).default(sql`clock_timestamp()`).notNull(),
+},t=>[index('task_audit_time_idx').on(t.taskId,t.createdAt)]);
 export const reviews = pgTable('reviews', {
   id:uuid('id').defaultRandom().primaryKey(), taskId:uuid('task_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),
   reviewer:text('reviewer').notNull(), verdict:verdict('verdict').notNull(), version:text('version').notNull(),

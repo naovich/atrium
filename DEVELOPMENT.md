@@ -54,3 +54,7 @@ L’interface et l’API sont disponibles au même endroit sur http://127.0.0.1:
 Ajouter `-f compose.local.yaml` à la commande Compose ci-dessus pour activer le mode de développement intégré sans clé sur `127.0.0.1` seulement. Ne pas publier ce mode ni le placer derrière un proxy. Les jetons des assistants demeurent séparés.
 
 Dans le portefeuille ou l’onglet Activité Git, cliquer sur **Connecter GitHub**, valider la création de l’application privée sur GitHub puis revenir dans Atrium. Cliquer sur **Autoriser les dépôts** et choisir **All repositories** pour permettre la lecture de tous les dépôts du compte choisi. Aucun dépôt n’est importé avant d’être relié et synchronisé. L’accès se limite à Contents, Pull requests et Actions en lecture seule. Le serveur stocke la clé de l’application dans un volume privé, sans afficher ni demander de jeton personnel. Les notifications GitHub entrantes ne sont pas activées par ce pilote local.
+
+### Historique des tickets
+
+Les créations, modifications, transitions et revues sont journalisées par le serveur. Le changement et sa trace sont écrits ensemble. En pilote local, `ATRIUM_LOCAL_OWNER_NAME` donne un nom d’affichage aux actions locales, sans constituer une authentification personnelle. En mode protégé, une clé propriétaire est indiquée comme telle ; les assistants sont identifiés par leurs identifiants autorisés. Le journal est disponible en lecture via `GET /api/projects/:projectId/tasks/:taskId/history?page=0` ou l’outil MCP `read_task_history`. Les anciens événements ne sont pas reconstitués.

@@ -6,6 +6,11 @@ export type Priority = typeof priorities[number];
 export interface Project { id:string; name:string; description:string; nextAction:string; links:string; archived:boolean; parentId:string|null }
 export interface Epic { id:string; projectId:string; name:string; goal:string; criteria:string; priority:Priority }
 export interface Task { id:string; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string }
+export type TaskChangeValue = string | boolean | null;
+export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
+export type TaskAuditSource = 'local' | 'owner_key' | 'assistant';
+export type TaskAuditKind = 'created' | 'updated' | 'reviewed';
+export interface TaskAuditEvent { id:string; taskId:string; actorName:string; source:TaskAuditSource; kind:TaskAuditKind; changes:Record<string,TaskChange>; createdAt:string }
 export interface Review { id:string; taskId:string; reviewer:string; verdict:'approved'|'changes'; version:string; notes:string; createdAt:string }
 export interface Memory { id:string; projectId:string; kind:'decision'|'finding'|'blocker'; title:string; notes:string; source:string; author:string; createdAt:string }
 export type ProjectRef = Pick<Project,'id'|'name'|'archived'>;

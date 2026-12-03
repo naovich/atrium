@@ -118,3 +118,11 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
 
 .relation-row { @apply flex items-center justify-between rounded-control border border-line p-3; }
 .relation-row:hover { @apply bg-raised; }
+
+.drag-handle { @apply text-sm text-muted; cursor:grab; justify-self:start; user-select:none; }
+.drag-handle:active { cursor:grabbing; }
+.column.drop-target { outline:2px solid var(--ui-accent); outline-offset:-2px; }
+.task-audit ol { display:grid; gap:.7rem; margin-block:.55rem; }
+.task-audit ol > li { border-top:1px solid var(--ui-border); padding-top:.45rem; white-space:pre-wrap; }
+.task-audit time { @apply text-xs; }
+.task-audit ul { padding-inline-start:1rem; list-style:disc; }

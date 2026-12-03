@@ -1,9 +1,9 @@
-import { BadRequestException, Body, CanActivate, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, CanActivate, ConflictException, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Query, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { priorities, stages } from '../shared/model';
-import { epics, projectDependencies, projectMemory, projects, reviews, tasks } from './schema';
+import { priorities, stages, type TaskChange, type TaskAuditSource } from '../shared/model';
+import { epics, projectDependencies, projectMemory, projects, reviews, taskAudit, tasks } from './schema';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
 import { localBrowser, localOrigin, type LocalHeaders } from './local';
@@ -21,6 +21,8 @@ const taskInput = z.strictObject({
   nextAction:details.optional(), status:z.enum(stages).optional(), priority:z.enum(priorities).optional(), assignee:short.optional(),
   version:short.optional(), blocked:z.boolean().optional(), needsDecision:z.boolean().optional(),
 });
+const taskPatch=taskInput.partial().extend({expectedStatus:z.enum(stages).optional()});
+const historyPage=z.coerce.number().int().min(0).max(1000).default(0);
 const reviewInput = z.strictObject({ reviewer:title, verdict:z.enum(['approved','changes']), version:short.min(1), notes:details.optional() });
 const memoryInput = z.strictObject({ kind:z.enum(['decision','finding','blocker']), title, notes:details.min(1), source:details.optional(), author:title });
 function parse<T>(schema:z.ZodType<T>, input:unknown):T {
@@ -33,9 +35,20 @@ const credentials = z.array(z.strictObject({
   name:title, sha256:z.string().regex(/^[a-f0-9]{64}$/),
   projectIds:z.array(uuid).min(1), role:z.enum(['reader','editor']),
 })).max(100);
-type Actor = {kind:'owner'} | {kind:'assistant';name:string;projectIds:string[];role:'reader'|'editor'};
+type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant';name:string;projectIds:string[];role:'reader'|'editor'};
 const allowed=(actor:Actor,id:string)=>actor.kind==='owner'||actor.projectIds.includes(id);
 type AtriumRequest = {headers:LocalHeaders;params:{projectId?:string};method:string;path:string;actor:Actor};
+const auditFields=(actor:Actor):{actorName:string;source:TaskAuditSource}=>({
+  actorName:actor.name,source:actor.kind==='assistant'?'assistant':actor.source,
+});
+function changesOf(before:Partial<typeof tasks.$inferSelect>,after:typeof tasks.$inferSelect,keys:ReadonlyArray<keyof z.infer<typeof taskInput>>){
+  const changes:Record<string,TaskChange>={};
+  for(const key of keys){
+    if(before[key]!==after[key])changes[key]={before:before[key]??null,after:after[key]??null};
+  }
+  return changes;
+}
+
 
 @Injectable()
 export class AccessGuard implements CanActivate {
@@ -49,12 +62,12 @@ export class AccessGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest<AtriumRequest>();
     const header = req.headers.authorization;
     if(!header&&localBrowser(req.headers)){
-      req.actor={kind:'owner'};
+      req.actor={kind:'owner',source:'local',name:(process.env.ATRIUM_LOCAL_OWNER_NAME?.trim()||'Utilisateur local').slice(0,160)};
       return true;
     }
     const token = Buffer.from(typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : '');
     if (this.key.length>=24 && token.length===this.key.length && timingSafeEqual(token,this.key)) {
-      req.actor={kind:'owner'};
+      req.actor={kind:'owner',source:'owner_key',name:'Clé propriétaire'};
       return true;
     }
     const digest=createHash('sha256').update(token).digest();
@@ -197,28 +210,53 @@ export class AtriumController {
     const [saved]=await (await this.db).update(epics).set(input).where(and(eq(epics.id,epicId),eq(epics.projectId,id))).returning();
     return saved;
   }
-  @Post(':projectId/tasks') async createTask(@Param('projectId') id:string,@Body() body:unknown) {
+  @Post(':projectId/tasks') async createTask(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
-    const data=parse(taskInput,body);
+    const data=parse(taskInput,body),db=await this.db;
     await this.checkEpic(id,data.epicId); this.checkDone(data);
-    const [saved]=await (await this.db).insert(tasks).values({...data,projectId:id}).returning();
+    const saved=await db.transaction(async tx=>{
+      const [row]=await tx.insert(tasks).values({...data,projectId:id}).returning();
+      const keys=[...new Set<keyof typeof data>([...(Object.keys(data) as (keyof typeof data)[]),'status'])];
+      await tx.insert(taskAudit).values({taskId:row.id,kind:'created',...auditFields(req.actor),changes:changesOf({},row,keys)});
+      return row;
+    });
     await this.alertOnTask(saved);
     return saved;
   }
-  @Patch(':projectId/tasks/:taskId') async updateTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown) {
-    await this.loadProject(id);
-    const current=await this.loadTask(id,taskId);
-    const data=parse(taskInput.partial(),body);
+  @Patch(':projectId/tasks/:taskId') async updateTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest) {
+    const {expectedStatus,...data}=parse(taskPatch,body),db=await this.db;
+    const where=and(eq(tasks.id,parse(uuid,taskId)),eq(tasks.projectId,parse(uuid,id)));
     if (!Object.keys(data).length) throw new BadRequestException('Aucune modification.');
-    await this.checkEpic(id,data.epicId); this.checkDone({...current,...data});
-    const [saved]=await (await this.db).update(tasks).set(data).where(and(eq(tasks.id,taskId),eq(tasks.projectId,id))).returning();
+    await this.checkEpic(id,data.epicId);
+    const {saved,current}=await db.transaction(async tx=>{
+      const [current]=await tx.select().from(tasks).where(where).for('update');
+      if(!current)throw new NotFoundException('Tâche introuvable.');
+      if(expectedStatus&&current.status!==expectedStatus)throw new ConflictException('Le statut a changé entre-temps. Le tableau va être actualisé.');
+      this.checkDone({...current,...data});
+      if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return {saved:current,current};
+      const [saved]=await tx.update(tasks).set(data).where(where).returning();
+      const changes=changesOf(current,saved,Object.keys(data) as (keyof typeof data)[]);
+      await tx.insert(taskAudit).values({taskId:saved.id,kind:'updated',...auditFields(req.actor),changes});
+      return {saved,current};
+    });
     await this.alertOnTask(saved,current);
     return saved;
   }
-  @Post(':projectId/tasks/:taskId/reviews') async review(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown) {
-    await this.loadProject(id); await this.loadTask(id,taskId);
-    const [saved]=await (await this.db).insert(reviews).values({...parse(reviewInput,body),taskId}).returning();
-    return saved;
+  @Get(':projectId/tasks/:taskId/history') async taskHistory(@Param('projectId') id:string,@Param('taskId') taskId:string,@Query('page') query:unknown){
+    const task=await this.loadTask(id,taskId),page=parse(historyPage,query),size=30;
+    const entries=await (await this.db).select().from(taskAudit).where(eq(taskAudit.taskId,task.id))
+      .orderBy(desc(taskAudit.createdAt),desc(taskAudit.id)).limit(size+1).offset(page*size);
+    return {entries:entries.slice(0,size),hasMore:entries.length>size};
+  }
+  @Post(':projectId/tasks/:taskId/reviews') async review(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest) {
+    await this.loadTask(id,taskId);
+    return (await this.db).transaction(async tx=>{
+      const [saved]=await tx.insert(reviews).values({...parse(reviewInput,body),taskId}).returning();
+      await tx.insert(taskAudit).values({taskId,kind:'reviewed',...auditFields(req.actor),changes:{
+        reviewer:{before:null,after:saved.reviewer},verdict:{before:null,after:saved.verdict},version:{before:null,after:saved.version},
+      }});
+      return saved;
+    });
   }
   @Post(':projectId/memory') async saveMemory(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);

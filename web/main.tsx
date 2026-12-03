@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { priorities, stages, stageLabels, type AlertFeed, type Epic, type GitActivity, type Project, type Repository, type Task, type Workspace } from '../shared/model';
+import { priorities, stages, stageLabels, type AlertFeed, type Epic, type GitActivity, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
 import { projectPath, readRoute, type View } from '../shared/navigation';
 import './theme.css';
 
@@ -23,6 +23,48 @@ function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
   if(!review) return <span className="badge">Non relu par un humain</span>;
   if(review.version!==task.version) return <span className="badge warning">Revue sur une version précédente</span>;
   return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Relu par':'Changements demandés par'} {review.reviewer}</span>;
+}
+type HistoryPage={entries:TaskAuditEvent[];hasMore:boolean};
+const auditLabels:Record<string,string>={status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',reviewer:'Relecteur déclaré',verdict:'Avis'};
+const auditSource={local:'Local',owner_key:'Clé propriétaire',assistant:'IA'};
+function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;revision:Workspace;epics:Epic[]}){
+  const [open,setOpen]=useState(false),[page,setPage]=useState(0),[result,setResult]=useState<HistoryPage|null>(null),[error,setError]=useState('');
+  useEffect(()=>{
+    if(!open)return;
+    const controller=new AbortController();
+    setResult(null);setError('');
+    const path='/api/projects/'+task.projectId+'/tasks/'+task.id+'/history?page='+page;
+    void fetch(path,{signal:controller.signal,headers:{'X-Atrium-Local':'1',...(ownerKey?{Authorization:'Bearer '+ownerKey}:{})}})
+      .then(async r=>{if(!r.ok)throw new Error('Impossible de lire l’historique.');return r.json() as Promise<HistoryPage>;})
+      .then(data=>{if(!controller.signal.aborted)setResult(data);})
+      .catch(e=>{if(!controller.signal.aborted)setError((e as Error).message);});
+    return ()=>controller.abort();
+  },[open,page,task.projectId,task.id,ownerKey,revision]);
+  function display(field:string,value:TaskChangeValue){
+    if(value===null||value==='')return '—';
+    if(typeof value==='boolean')return value?'Oui':'Non';
+    if(field==='status')return stageLabels[value as Stage]??value;
+    if(field==='priority')return pLabels[value as keyof typeof pLabels]??value;
+    if(field==='verdict')return value==='approved'?'Validée':'Changements demandés';
+    if(field==='epicId')return epics.find(e=>e.id===value)?.name??'Épique indisponible';
+    return value;
+  }
+  return <details className="review-log task-audit" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>Historique des actions</summary>
+    {open&&<>
+      {error?<p role="alert">{error}</p>:!result?<p>Chargement…</p>:result.entries.length===0?<p>Aucune action enregistrée. Les actions antérieures à l’activation du journal ne sont pas reconstituées.</p>:
+        <ol>{result.entries.map(event=><li key={event.id}>
+          <div className="tags"><strong>{event.actorName}</strong>{event.source!=='owner_key'&&<span className="badge">{auditSource[event.source]}</span>}</div>
+          <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString('fr-FR')}</time>
+          <p>{event.kind==='created'?'Ticket créé':event.kind==='reviewed'?'Revue consignée':event.changes.status?'Statut modifié':'Ticket modifié'}</p>
+          <ul>{Object.entries(event.changes).map(([field,change])=><li key={field}>{auditLabels[field]??field} : {event.kind==='updated'&&<>{display(field,change.before)} → </>}{display(field,change.after)}</li>)}</ul>
+        </li>)}</ol>}
+      {(page>0||result?.hasMore)&&<nav aria-label="Pages de l’historique" className="actions">
+        {page>0&&<button className="text-button" type="button" onClick={()=>setPage(page-1)}>Plus récent</button>}
+        {result?.hasMore&&<button className="text-button" type="button" onClick={()=>setPage(page+1)}>Plus ancien</button>}
+      </nav>}
+    </>}
+  </details>;
 }
 function Dialog({editor,workspace,projects,close,submit,error,busy}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean}){
   const ref = useRef<HTMLDialogElement>(null);
@@ -90,6 +132,8 @@ function App(){
   const [booting,setBooting]=useState(true),[local,setLocal]=useState(false);
   const [connection,setConnection]=useState<GithubConnection|null>(null),[connectionError,setConnectionError]=useState(''),[connectionBusy,setConnectionBusy]=useState(false);
   const [key,setKey]=useState(''), [projects,setProjects]=useState<Project[]>([]), [loadedWorkspace,setWorkspace]=useState<Workspace|null>(null);
+  const draggedTask=useRef<string|null>(null);
+  const [dropTarget,setDropTarget]=useState<Stage|null>(null),[movingTask,setMovingTask]=useState<string|null>(null);
   const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
   const {view,projectId}=route;
   const ready=local||!!key;
@@ -306,13 +350,40 @@ function App(){
       setWorkspace({...workspace,project:updated});setProjects(p=>p.map(x=>x.id===updated.id?updated:x));
     }catch(e){setError((e as Error).message);}
   }
+  async function moveTask(task:Task,status:Stage){
+    if(!workspace||task.status===status||movingTask)return;
+    const id=workspace.project.id, path='/projects/'+id;
+    setMovingTask(task.id);setError('');setReport(null);
+    try{
+      const changed=await api<Task>(path+'/tasks/'+task.id,'PATCH',{status,expectedStatus:task.status});
+      setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===changed.id?changed:t)}:current);
+    }catch(e){
+      setError((e as Error).message);
+      try{const data=await api<Workspace>(path);if(readRoute(location.pathname).projectId===id)setWorkspace(data);}catch{ /* keep the original message */ }
+    }finally{setMovingTask(null);}
+  }
+  function finishDrag(){draggedTask.current=null;setDropTarget(null);}
+  function dropTask(e:DragEvent<HTMLElement>,status:Stage){
+    if(!draggedTask.current)return;
+    e.preventDefault();
+    const task=workspace?.tasks.find(t=>t.id===draggedTask.current);
+    finishDrag();
+    if(task)void moveTask(task,status);
+  }
   function drawTask(t:Task){
     if(!workspace)return null;
-    return <article className="task-card" key={t.id}>
+    return <article className="task-card" key={t.id} aria-label={t.name}>
+      {view==='board'&&<span className="drag-handle" aria-hidden="true" draggable={!movingTask} title="Faire glisser le ticket"
+        onDragStart={e=>{draggedTask.current=t.id;e.dataTransfer.setData('text/plain',t.name);e.dataTransfer.effectAllowed='move';}}
+        onDragEnd={finishDrag}>⠿ Glisser</span>}
       <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{t.name}</button>
       {t.nextAction&&<p>{t.nextAction}</p>}
       <div className="tags">{t.blocked&&<span className="badge warning">Bloquée</span>}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}</div>
       <footer><span>{t.assignee||pLabels[t.priority]}</span><button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button></footer>
+      {view==='board'&&<label className="field">Déplacer vers<select aria-label={'Déplacer '+t.name} value={t.status} disabled={movingTask!==null} onChange={e=>void moveTask(t,e.target.value as Stage)}>
+        {stages.map(stage=><option key={stage} value={stage}>{stageLabels[stage]}</option>)}
+      </select></label>}
+      <TaskHistory task={t} revision={workspace} epics={workspace.epics} ownerKey={key}/>
       {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><p key={r.id}>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>)}</details>}
     </article>;
   }
@@ -381,7 +452,10 @@ function App(){
         </div>}
         {view==='board'&&workspace&&<>
           <div className="board-filter"><label className="field">Filtrer par epic<select value={epicFilter} onChange={e=>setEpicFilter(e.target.value)}><option value="all">Tous les epics</option><option value="none">À classer</option>{workspace.epics.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
-          <div className="board">{stages.map(s=><section key={s} className={'column '+s} aria-label={stageLabels[s]}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(drawTask)}</section>)}</div>
+          <div className="board">{stages.map(s=><section key={s} className={'column '+s+(dropTarget===s?' drop-target':'')} aria-label={stageLabels[s]}
+            onDragOver={e=>{if(draggedTask.current){e.preventDefault();e.dataTransfer.dropEffect='move';setDropTarget(s);}}}
+            onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setDropTarget(current=>current===s?null:current);}}
+            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(drawTask)}</section>)}</div>
         </>}
         {view==='git'&&workspace&&<>
           {githubConnection()}

@@ -46,6 +46,7 @@ const taskData=z.strictObject({
   assignee:short.optional(),version:short.optional(),blocked:z.boolean().optional(),needsDecision:z.boolean().optional(),
 });
 server.registerTool('create_task',{description:'Ajouter une tâche au backlog, avec ou sans epic.',inputSchema:{projectId:id,task:taskData}},({projectId,task})=>call('POST','/'+projectId+'/tasks',task));
+server.registerTool('read_task_history',{description:'Consulter les modifications d’une tâche, leurs auteurs et leur date.',inputSchema:{projectId:id,taskId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,taskId,page})=>call('GET','/'+projectId+'/tasks/'+taskId+'/history?page='+(page??0)));
 server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut et les preuves. Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,changes:taskData.partial()}},({projectId,taskId,changes})=>call('PATCH','/'+projectId+'/tasks/'+taskId,changes));
 server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>call('POST','/'+projectId+'/memory',{...entry,author:actor}));
 void server.connect(new StdioServerTransport()).catch((error:unknown)=>{console.error(error);process.exitCode=1;});
