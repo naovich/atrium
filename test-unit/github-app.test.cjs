@@ -58,7 +58,7 @@ test('GitHub App registers its private key locally and requests read-only repo-s
     assert.equal((await app.status()).state, 'unregistered');
     const flow = await app.begin();
     assert.equal(flow.manifest.public, false);
-    assert.equal(flow.manifest.hook_attributes.active, false);
+    assert.deepEqual(flow.manifest.hook_attributes, { url: origin + '/api/webhooks/github', active: false });
     assert.deepEqual(flow.manifest.default_permissions, installation.permissions);
     assert.match(flow.action, /^https:\/\/github\.com\/settings\/apps\/new\?state=[a-f0-9]{64}$/);
     await app.register('test-placeholder');
