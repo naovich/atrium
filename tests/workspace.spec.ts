@@ -13,7 +13,7 @@ test('projet sans Git, epic, preuve de fin et revue humaine tardive', async ({pa
   await page.getByRole('button',{name:'Enregistrer'}).click();
   await expect(page.getByRole('heading',{name:'Planifier une exposition'})).toBeVisible();
 
-  await page.getByRole('button',{name:'Backlog',exact:true}).click();
+  await page.getByRole('link',{name:'Backlog',exact:true}).click();
   await page.getByRole('button',{name:/Nouvel epic/}).click();
   await page.getByLabel('Nom de l’epic').fill('Programme');
   await page.getByLabel('Objectif').fill('Organiser le premier jour.');
@@ -29,7 +29,7 @@ test('projet sans Git, epic, preuve de fin et revue humaine tardive', async ({pa
   await page.getByLabel('Commit ou version du livrable').fill('planning-v1');
   await page.getByRole('button',{name:'Enregistrer'}).click();
   await expect(page.getByText('Non relu par un humain')).toBeVisible();
-  await page.getByRole('button',{name:'Tâches',exact:true}).click();
+  await page.getByRole('link',{name:'Tâches',exact:true}).click();
   const done=page.getByRole('region',{name:'Terminé'});
   await expect(done.getByText('Confirmer la salle')).toBeVisible();
   await done.getByRole('button',{name:'Revue humaine'}).click();
@@ -41,7 +41,7 @@ test('projet sans Git, epic, preuve de fin et revue humaine tardive', async ({pa
   await page.getByRole('button',{name:'Enregistrer'}).click();
   await expect(done.getByText('Revue sur une version précédente')).toBeVisible();
 
-  await page.getByRole('button',{name:'Mémoire',exact:true}).click();
+  await page.getByRole('link',{name:'Mémoire',exact:true}).click();
   await page.getByRole('button',{name:/Ajouter une note/}).click();
   await page.getByLabel('Titre',{exact:true}).fill('Salle confirmée');
   await page.getByLabel('Contexte ou raison').fill('L’accord couvre le premier jour.');
@@ -122,8 +122,8 @@ test('GitHub facultatif, webhook signé et timeline sans doublon', async ({page,
   await page.goto('/');
   await page.getByLabel('Clé d’accès').fill('atrium-pilot-test-key-not-production');
   await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
-  await page.getByRole('button',{name:/Projet de test pour assistants/}).click();
-  await page.getByRole('button',{name:'Activité Git'}).click();
+  await page.getByRole('link',{name:/Projet de test pour assistants/}).click();
+  await page.getByRole('link',{name:'Activité Git'}).click();
   await page.getByLabel('Dépôt GitHub (propriétaire/nom)').fill('demo/atrium-test');
   await page.getByRole('button',{name:'Relier le dépôt'}).click();
   await expect(page.getByRole('link',{name:'demo/atrium-test'})).toBeVisible();
@@ -154,8 +154,8 @@ test('GitHub facultatif, webhook signé et timeline sans doublon', async ({page,
     expect.objectContaining({kind:'pull_request',status:'closed'}),
     expect.objectContaining({kind:'ci',status:'failure'}),
   ]));
-  await page.getByRole('button',{name:'Fiche projet'}).click();
-  await page.getByRole('button',{name:'Activité Git'}).click();
+  await page.getByRole('link',{name:'Fiche projet'}).click();
+  await page.getByRole('link',{name:'Activité Git'}).click();
   await expect(page.getByText('Fermée sans fusion')).toBeVisible();
   await expect(page.getByRole('link',{name:'Tests principaux'})).toHaveAttribute('href','https://github.com/demo/atrium-test/actions/runs/123');
 });
@@ -166,8 +166,8 @@ test('surveillance des décisions, blocages et échecs CI sans répétition', as
   await page.goto('/');
   await page.getByLabel('Clé d’accès').fill('atrium-pilot-test-key-not-production');
   await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
-  await page.getByRole('button',{name:/Projet de test pour assistants/}).click();
-  await page.getByRole('button',{name:'Alertes',exact:true}).click();
+  await page.getByRole('link',{name:/Projet de test pour assistants/}).click();
+  await page.getByRole('link',{name:'Alertes',exact:true}).click();
   await page.getByLabel('Nouvelle tâche bloquée').check();
   await page.getByLabel('Décision demandée').check();
   await page.getByLabel('Échec CI (événement GitHub reçu)').check();
@@ -193,4 +193,41 @@ test('surveillance des décisions, blocages et échecs CI sans répétition', as
   expect((await request.post(base+'/tasks',{headers:auth,data:{name:'Bloquée sans notification',blocked:true}})).status()).toBe(201);
   const feed=await (await request.get(base+'/alerts',{headers:auth})).json();
   expect(feed.alerts).toHaveLength(3);
+});
+
+test('liens directs, historique navigateur et retour au portefeuille', async ({page,request})=>{
+  const result=await request.post('/api/projects',{headers:auth,data:{name:'Projet navigation',description:'Projet de test isolé.'}});
+  expect(result.status()).toBe(201);
+  const {id}=await result.json() as {id:string};
+  const projectUrl='/projets/'+id;
+  async function login(){
+    await page.getByLabel('Clé d’accès').fill('atrium-pilot-test-key-not-production');
+    await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  }
+  await page.goto('/');
+  await login();
+  await page.getByRole('link',{name:/Projet navigation/}).click();
+  await expect(page).toHaveURL(projectUrl);
+  await expect(page.getByRole('heading',{name:'Projet navigation',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'Activité Git'}).click();
+  await expect(page).toHaveURL(projectUrl+'/git');
+  await expect(page.getByRole('heading',{name:'Dépôts GitHub'})).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(projectUrl);
+  await expect(page.getByRole('heading',{name:'Projet navigation',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL('/');
+  await expect(page.getByRole('heading',{name:'Portefeuille de projets'})).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(projectUrl);
+  await page.goForward();
+  await expect(page).toHaveURL(projectUrl+'/git');
+  await expect(page.getByRole('heading',{name:'Dépôts GitHub'})).toBeVisible();
+  await page.reload();
+  await login();
+  await expect(page).toHaveURL(projectUrl+'/git');
+  await expect(page.getByRole('heading',{name:'Dépôts GitHub'})).toBeVisible();
+  await page.getByRole('link',{name:'Retour aux projets'}).click();
+  await expect(page).toHaveURL('/');
+  await expect(page.getByRole('heading',{name:'Portefeuille de projets'})).toBeVisible();
 });

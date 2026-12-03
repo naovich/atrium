@@ -5,6 +5,7 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { resolve } from 'node:path';
 import { sql } from 'drizzle-orm';
+import { projectRoute } from '../shared/navigation';
 import { AtriumController, AccessGuard } from './projects';
 import { Storage } from './storage';
 import { GitHub, GitHubController, WebhookController } from './github';
@@ -29,7 +30,15 @@ async function start() {
   app.setGlobalPrefix('api');
   const db=await app.get(Storage).db;
   await db.execute(sql`select 1`);
-  if(process.env.ATRIUM_SERVE_WEB==='true')app.useStaticAssets(resolve('./dist/web'));
+  if(process.env.ATRIUM_SERVE_WEB==='true'){
+    const webRoot=resolve('./dist/web');
+    app.useStaticAssets(webRoot);
+    // Serve the SPA for known project screens without swallowing unknown API/assets URLs.
+    app.use((req:{method:string;path:string},res:{sendFile:(file:string)=>void},next:()=>void)=>{
+      if(req.method==='GET'&&projectRoute.test(req.path))res.sendFile(resolve(webRoot,'index.html'));
+      else next();
+    });
+  }
   await app.listen(Number(process.env.PORT ?? 3000), process.env.ATRIUM_BIND_HOST??'127.0.0.1');
 }
 void start().catch((e:unknown)=>{ console.error(e); process.exitCode=1; });

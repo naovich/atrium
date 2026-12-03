@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { priorities, stages, stageLabels, type AlertFeed, type Epic, type GitActivity, type Project, type Repository, type Task, type Workspace } from '../shared/model';
+import { projectPath, readRoute, type View } from '../shared/navigation';
 import './theme.css';
 
 type GithubConnection = {state:'unavailable'|'unregistered'|'uninstalled'|'connected';installUrl?:string;accounts?:{login:string;selection:'all'|'selected'}[]};
-type View = 'portfolio'|'project'|'backlog'|'board'|'memory'|'git'|'alerts';
 type Editor = {kind:'project';item?:Project}|{kind:'epic';item?:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory'};
 const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire', git:'Activité Git', alerts:'Alertes'};
 const pLabels={high:'Haute',normal:'Normale',low:'Basse'};
@@ -85,16 +85,19 @@ function Dialog({editor,workspace,close,submit,error,busy}:{editor:Editor;worksp
 function App(){
   const [booting,setBooting]=useState(true),[local,setLocal]=useState(false);
   const [connection,setConnection]=useState<GithubConnection|null>(null),[connectionError,setConnectionError]=useState(''),[connectionBusy,setConnectionBusy]=useState(false);
-  const [key,setKey]=useState(''), [projects,setProjects]=useState<Project[]>([]), [workspace,setWorkspace]=useState<Workspace|null>(null);
-  const [view,setView]=useState<View>('portfolio'), [editor,setEditor]=useState<Editor|null>(null);
+  const [key,setKey]=useState(''), [projects,setProjects]=useState<Project[]>([]), [loadedWorkspace,setWorkspace]=useState<Workspace|null>(null);
+  const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
+  const {view,projectId}=route;
+  const ready=local||!!key;
+  const workspace=loadedWorkspace?.project.id===projectId?loadedWorkspace:null;
   const [error,setError]=useState(''),[editError,setEditError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
   const [search,setSearch]=useState(''),[epicFilter,setEpicFilter]=useState('all'), [theme,setTheme]=useState(()=>localStorage.getItem('atrium-theme')==='light'?'light':'dark');
   const [alerts,setAlerts]=useState<AlertFeed|null>(null),[alertError,setAlertError]=useState(''),[alertBusy,setAlertBusy]=useState(false),[alertNotice,setAlertNotice]=useState('');
   const [git,setGit]=useState<GitActivity|null>(null),[gitBusy,setGitBusy]=useState(false),[gitError,setGitError]=useState(''),[gitNotice,setGitNotice]=useState('');
   const [report,setReport]=useState<{completed:{title:string;proof:string}[];blocked:{title:string;proof:string}[];needsDecision:{title:string;proof:string}[]}|null>(null);
   useEffect(()=>{document.documentElement.dataset.theme=theme; localStorage.setItem('atrium-theme',theme);},[theme]);
-  async function api<T>(path:string,method='GET',body?:unknown,credential=key):Promise<T>{
-    const res=await fetch('/api'+path,{method,headers:{'X-Atrium-Local':'1',...(credential?{Authorization:'Bearer '+credential}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
+  async function api<T>(path:string,method='GET',body?:unknown,credential=key,signal?:AbortSignal):Promise<T>{
+    const res=await fetch('/api'+path,{signal,method,headers:{'X-Atrium-Local':'1',...(credential?{Authorization:'Bearer '+credential}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
     const data=await res.json().catch(()=>null);
     if(!res.ok) throw new Error(Array.isArray(data?.message)?data.message.join(' · '):(data?.message??'Service Atrium indisponible.'));
     return data as T;
@@ -152,10 +155,42 @@ function App(){
     setLoading(true);setError('');
     try{setProjects(await api<Project[]>('/projects','GET',undefined,value));setKey(value);}catch(e){setError((e as Error).message);}finally{setLoading(false);}
   }
-  async function selectProject(id:string,next:View='project'){
-    setLoading(true);setError('');setReport(null);setGit(null);setGitNotice('');setAlerts(null);setAlertNotice('');
-    try{setWorkspace(await api<Workspace>('/projects/'+id));setView(next);setEpicFilter('all');}catch(e){setError((e as Error).message);}finally{setLoading(false);}
+  function updateRoute(pathname:string){
+    setRoute(readRoute(pathname));setError('');setEditor(null);setReport(null);
+    setGit(null);setGitError('');setGitNotice('');setAlerts(null);setAlertError('');setAlertNotice('');
   }
+  function navigate(href:string){
+    if(location.pathname===href)return;
+    history.pushState(null,'',href);
+    updateRoute(href);
+    window.scrollTo(0,0);
+  }
+  function follow(e:MouseEvent<HTMLAnchorElement>){
+    if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();navigate(e.currentTarget.pathname);
+  }
+  useEffect(()=>{
+    const onPop=()=>updateRoute(location.pathname);
+    window.addEventListener('popstate',onPop);
+    return ()=>window.removeEventListener('popstate',onPop);
+  },[]);
+  useEffect(()=>{
+    if(!ready||!projectId){setWorkspace(null);setLoading(false);return;}
+    const controller=new AbortController();
+    setLoading(true);setEpicFilter('all');
+    void api<Workspace>('/projects/'+projectId,'GET',undefined,key,controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setWorkspace(data);})
+      .catch(e=>{if(!controller.signal.aborted)setError((e as Error).message);})
+      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    return ()=>controller.abort();
+  },[projectId,ready,key]);
+  useEffect(()=>{
+    if(!ready||!projectId||(view!=='git'&&view!=='alerts'))return;
+    const controller=new AbortController();
+    if(view==='git')void loadGit(projectId,controller.signal);
+    else void loadAlerts(projectId,controller.signal);
+    return ()=>controller.abort();
+  },[view,projectId,ready,key]);
   function edit(value:Editor){setEditError('');setEditor(value);}
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); if(!editor||busy)return;
@@ -181,7 +216,8 @@ function App(){
     try{
       if(editor.kind==='project'){
         setProjects(await api<Project[]>('/projects'));
-        await selectProject(saved.id,'project');
+        if(saved.id===projectId)setWorkspace(await api<Workspace>('/projects/'+saved.id));
+        navigate(projectPath(saved.id));
       }else if(workspace){setWorkspace(await api<Workspace>('/projects/'+workspace.project.id));}
     }catch{setError('Modification enregistrée. Le rechargement de la vue a échoué.');}
   }
@@ -192,10 +228,10 @@ function App(){
     if(!workspace)return;setError('');
     try{setReport(await api<NonNullable<typeof report>>('/projects/'+workspace.project.id+'/report'));}catch(e){setError((e as Error).message);}
   }
-  async function loadGit(projectId:string){
+  async function loadGit(projectId:string,signal?:AbortSignal){
     setGitError('');
-    try{setGit(await api<GitActivity>('/projects/'+projectId+'/github'));}
-    catch(e){setGitError((e as Error).message);}
+    try{const data=await api<GitActivity>('/projects/'+projectId+'/github','GET',undefined,key,signal);if(!signal?.aborted&&readRoute(location.pathname).projectId===projectId)setGit(data);}
+    catch(e){if(!signal?.aborted&&readRoute(location.pathname).projectId===projectId)setGitError((e as Error).message);}
   }
   async function linkGit(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); if(!workspace||gitBusy)return;
@@ -217,10 +253,10 @@ function App(){
       setGitNotice(action==='sync'?((data.imported??0)+' événements lus. La timeline est à jour.'):'Dépôt délié.');await loadGit(projectId);
     }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
   }
-  async function loadAlerts(projectId:string){
+  async function loadAlerts(projectId:string,signal?:AbortSignal){
     setAlertError('');
-    try{setAlerts(await api<AlertFeed>('/projects/'+projectId+'/alerts'));}
-    catch(e){setAlertError((e as Error).message);}
+    try{const data=await api<AlertFeed>('/projects/'+projectId+'/alerts','GET',undefined,key,signal);if(!signal?.aborted&&readRoute(location.pathname).projectId===projectId)setAlerts(data);}
+    catch(e){if(!signal?.aborted&&readRoute(location.pathname).projectId===projectId)setAlertError((e as Error).message);}
   }
   async function saveWatch(e:FormEvent<HTMLFormElement>){
     e.preventDefault();if(!workspace||alertBusy)return;
@@ -262,9 +298,14 @@ function App(){
       <div className="brand"><span className="brand-mark" aria-hidden="true">▥</span><strong>Atrium</strong></div>
       <p className="sidebar-label">ESPACE DE TRAVAIL</p>
       <nav aria-label="Navigation principale">
-        {(Object.keys(viewLabels) as View[]).map((v,i)=><button key={v} disabled={!key||(v!=='portfolio'&&!workspace)} aria-current={v===view?'page':undefined} onClick={()=>{setView(v);if(v==='git'&&workspace){setGitNotice('');void loadGit(workspace.project.id);}if(v==='alerts'&&workspace){setAlertNotice('');void loadAlerts(workspace.project.id);}}}><span aria-hidden="true">{['⌂','◇','≡','▥','○','↗','◉'][i]}</span>{viewLabels[v]}</button>)}
+        {(Object.keys(viewLabels) as View[]).map((v,i)=>{
+          const label=<><span aria-hidden="true">{['⌂','◇','≡','▥','○','↗','◉'][i]}</span>{viewLabels[v]}</>;
+          if(ready&&v==='portfolio')return <a key={v} href="/" onClick={follow} aria-current={v===view?'page':undefined}>{label}</a>;
+          if(ready&&projectId&&v!=='portfolio')return <a key={v} href={projectPath(projectId,v)} onClick={follow} aria-current={v===view?'page':undefined}>{label}</a>;
+          return <span className="nav-disabled" aria-disabled="true" key={v}>{label}</span>;
+        })}
       </nav>
-      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{key&&<button className="text-button" onClick={()=>{setKey('');setProjects([]);setWorkspace(null);setView('portfolio');setReport(null);setGit(null);}}>Verrouiller</button>}</div>
+      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{key&&<button className="text-button" onClick={()=>{setKey('');setProjects([]);setWorkspace(null);setReport(null);setGit(null);}}>Verrouiller</button>}</div>
     </aside>
     <main className="main">
       {booting?<p role="status">Chargement…</p>:!key&&!local?<section className="panel login">
@@ -272,14 +313,15 @@ function App(){
         <form onSubmit={login}><Field name="key" label="Clé d’accès" kind="password" required/><button className="primary" disabled={loading}>{loading?'Connexion…':'Ouvrir Atrium'}</button></form>
         {error&&<p role="alert" className="notice failure">{error}</p>}
       </section>:<>
-        <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name:viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
+        {projectId&&<a href="/" onClick={follow} className="text-button project-back"><span aria-hidden="true">←</span> Retour aux projets</a>}
+        <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name||'Fiche projet':viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
         {view==='portfolio'?<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>:view==='project'?<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>:view==='backlog'?<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>:view==='board'?<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>:view==='memory'?<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>:null}</header>
         {error&&<p className="notice failure" role="alert">{error}</p>}{loading&&<p role="status">Chargement…</p>}
         {view==='portfolio'&&<>
           {githubConnection()}
           <div className="metrics"><section className="panel"><span>Projets actifs</span><strong>{projects.filter(p=>!p.archived).length}</strong></section><section className="panel"><span>Archivés</span><strong>{projects.filter(p=>p.archived).length}</strong></section></div>
           <section className="panel"><div className="section-head"><h2>Projets</h2><label className="field"><span className="sr-only">Rechercher un projet</span><input aria-label="Rechercher un projet" placeholder="Rechercher…" value={search} onChange={e=>setSearch(e.target.value)}/></label></div>
-          {projects.length===0?<p className="empty">Aucun projet. Crée le premier, sans connexion Git requise.</p>:projects.filter(p=>p.name.toLowerCase().includes(search.toLowerCase())).map(p=><button className="project-row" key={p.id} onClick={()=>void selectProject(p.id)}><span className="project-icon" aria-hidden="true">◇</span><span><strong>{p.name}</strong><small>{p.archived?'Archivé':'Actif'}</small></span><span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span></button>)}</section>
+          {projects.length===0?<p className="empty">Aucun projet. Crée le premier, sans connexion Git requise.</p>:projects.filter(p=>p.name.toLowerCase().includes(search.toLowerCase())).map(p=><a className="project-row" key={p.id} href={projectPath(p.id)} onClick={follow}><span className="project-icon" aria-hidden="true">◇</span><span><strong>{p.name}</strong><small>{p.archived?'Archivé':'Actif'}</small></span><span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span></a>)}</section>
         </>}
         {view==='project'&&workspace&&<>
           <div className="metrics"><section className="panel"><span>Tâches terminées</span><strong>{done} / {workspace.tasks.length}</strong></section><section className="panel"><span>Bloquées</span><strong>{blocked}</strong></section></div>
