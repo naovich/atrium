@@ -1,5 +1,6 @@
 import { Injectable, OnApplicationShutdown } from '@nestjs/common';
 import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js';
+import { migrate as postgresMigrate } from 'drizzle-orm/postgres-js/migrator';
 import type { PGlite } from '@electric-sql/pglite';
 import postgres from 'postgres';
 import { projects } from './schema';
@@ -29,8 +30,10 @@ export class Storage implements OnApplicationShutdown {
     }
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error('DATABASE_URL is required');
-    this.client = postgres(url, { max:5 });
-    return postgresDrizzle(this.client);
+    this.client = postgres(url, { max:5, connect_timeout:8 });
+    const db=postgresDrizzle(this.client);
+    if(process.env.ATRIUM_MIGRATE_ON_START==='true')await postgresMigrate(db,{migrationsFolder:'drizzle'});
+    return db;
   }
   async onApplicationShutdown() {
     await this.client?.end();

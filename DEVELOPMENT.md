@@ -38,3 +38,13 @@ Ce transport MCP est local (stdio). Il ne signifie pas que ce chat est déjà co
 4. Dans Alertes, activer les événements à suivre. Les nouveaux blocages, décisions attendues et échecs CI reçus sont enregistrés dans l’application. Les alertes ne sont pas envoyées par e-mail ou dans ChatGPT. L’import manuel historique n’envoie pas d’alertes. Désactiver le suivi à tout moment en décochant ses options.
 
 Références : [événements GitHub](https://docs.github.com/en/webhooks/webhook-events-and-payloads) et [validation des signatures](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries).
+
+## Pilote privé avec Docker Compose
+
+Depuis un clone, préparer .env comme ci-dessus, puis lancer :
+
+~~~sh
+docker compose -f compose.yaml -f compose.app.yaml up -d --build --wait
+~~~
+
+L’interface et l’API sont disponibles au même endroit sur http://127.0.0.1:3000. Le conteneur applique les migrations au démarrage et le volume PostgreSQL reste en place au redémarrage. Cette composition est prévue pour un pilote local : ne pas publier le port directement sur Internet ni réutiliser ses identifiants PostgreSQL en production. Une mise en ligne nécessite un hôte approuvé, TLS et une politique d’accès adaptée.
