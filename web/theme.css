@@ -115,3 +115,6 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
 .repo-row p { @apply text-sm; overflow-wrap:anywhere; }
 
 .watch-form { display:grid; gap:.7rem; justify-items:start; }
+
+.relation-row { @apply flex items-center justify-between rounded-control border border-line p-3; }
+.relation-row:hover { @apply bg-raised; }

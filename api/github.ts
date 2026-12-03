@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Headers, HttpCode, Injectable, NotFoundException, Param, Post, Req, ServiceUnavailableException, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Headers, HttpCode, Injectable, NotFoundException, Param, Patch, Post, Req, ServiceUnavailableException, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -12,6 +12,7 @@ import { GitHubApp } from './github-app';
 const uuid=z.uuid();
 const repoName=z.string().trim().min(3).max(140).regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/).refine(v=>!['.','..'].includes(v.split('/')[1]));
 const branchInput=z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9_.\/-]+$/);
+const moveInput=z.strictObject({targetProjectId:uuid});
 const linkInput=z.strictObject({name:repoName,branch:branchInput.default('main')});
 type Repo=typeof repositories.$inferSelect;
 type Event=Omit<typeof gitEvents.$inferInsert,'id'|'repoId'>;
@@ -99,6 +100,19 @@ export class GitHub {
     if(!row)throw new NotFoundException('Dépôt introuvable.');
     return row;
   }
+  async move(id:string,repoId:string,body:unknown){
+    const {targetProjectId}=read(moveInput,body),db=await this.storage.db;
+    return db.transaction(async tx=>{
+      const [target]=await tx.select({id:projects.id,parentId:projects.parentId}).from(projects).where(eq(projects.id,targetProjectId)).for('update');
+      if(!target||target.parentId!==read(uuid,id).toLowerCase())throw new BadRequestException('Le dépôt ne peut être déplacé que vers un sous-projet direct.');
+      const [repo]=await tx.select().from(repositories).where(and(eq(repositories.projectId,id),eq(repositories.id,read(uuid,repoId)))).for('update');
+      if(!repo)throw new NotFoundException('Dépôt introuvable.');
+      const [duplicate]=await tx.select({id:repositories.id}).from(repositories).where(and(eq(repositories.projectId,target.id),eq(repositories.name,repo.name)));
+      if(duplicate)throw new ConflictException('Ce dépôt est déjà lié au sous-projet.');
+      const [moved]=await tx.update(repositories).set({projectId:target.id}).where(eq(repositories.id,repo.id)).returning();
+      return moved;
+    });
+  }
   async detach(id:string,repoId:string){
     const row=await this.get(id,repoId);
     await (await this.storage.db).delete(repositories).where(eq(repositories.id,row.id));
@@ -177,6 +191,7 @@ export class GitHubController{
   @Get() list(@Param('projectId') id:string){return this.github.list(id);}
   @Post() attach(@Req() req:ActorRequest,@Param('projectId') id:string,@Body() data:unknown){this.owner(req);return this.github.attach(id,data);}
   @Post(':repoId/sync') sync(@Req() req:ActorRequest,@Param('projectId') id:string,@Param('repoId') repoId:string){this.owner(req);return this.github.sync(id,repoId);}
+  @Patch(':repoId') move(@Req() req:ActorRequest,@Param('projectId') id:string,@Param('repoId') repoId:string,@Body() data:unknown){this.owner(req);return this.github.move(id,repoId,data);}
   @Delete(':repoId') detach(@Req() req:ActorRequest,@Param('projectId') id:string,@Param('repoId') repoId:string){this.owner(req);return this.github.detach(id,repoId);}
 }
 

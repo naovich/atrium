@@ -1,18 +1,20 @@
-import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, CanActivate, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { priorities, stages } from '../shared/model';
-import { epics, projectMemory, projects, reviews, tasks } from './schema';
+import { epics, projectDependencies, projectMemory, projects, reviews, tasks } from './schema';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
 import { localBrowser, localOrigin, type LocalHeaders } from './local';
 
-const uuid = z.uuid();
+const uuid = z.uuid().transform(value=>value.toLowerCase());
 const title = z.string().trim().min(1).max(160);
 const details = z.string().trim().max(12000);
 const short = z.string().trim().max(250);
-const projectInput = z.strictObject({ name:title, description:details.min(1), nextAction:details.optional(), links:details.optional(), archived:z.boolean().optional() });
+const projectInput = z.strictObject({ name:title, description:details.min(1), nextAction:details.optional(), links:details.optional(), archived:z.boolean().optional(), parentId:uuid.nullable().optional() });
+const dependencyInput = z.strictObject({ dependencyId:uuid });
+const refFields={id:projects.id,name:projects.name,archived:projects.archived};
 const epicInput = z.strictObject({ name:title, goal:details.optional(), criteria:details.optional(), priority:z.enum(priorities).optional() });
 const taskInput = z.strictObject({
   name:title, epicId:uuid.nullable().optional(), description:details.optional(), criteria:details.optional(), evidence:details.optional(),
@@ -32,6 +34,7 @@ const credentials = z.array(z.strictObject({
   projectIds:z.array(uuid).min(1), role:z.enum(['reader','editor']),
 })).max(100);
 type Actor = {kind:'owner'} | {kind:'assistant';name:string;projectIds:string[];role:'reader'|'editor'};
+const allowed=(actor:Actor,id:string)=>actor.kind==='owner'||actor.projectIds.includes(id);
 type AtriumRequest = {headers:LocalHeaders;params:{projectId?:string};method:string;path:string;actor:Actor};
 
 @Injectable()
@@ -100,37 +103,82 @@ export class AtriumController {
     if(current.blocked&&!before?.blocked)await this.alerts.emit(current.projectId,'taskBlocked','task:'+current.id+':block:'+marker,current.name+' est bloquée.');
     if(current.needsDecision&&!before?.needsDecision)await this.alerts.emit(current.projectId,'decisionNeeded','task:'+current.id+':decision:'+marker,current.name+' attend une décision.');
   }
+  private owner(req:AtriumRequest){
+    if(req.actor.kind!=='owner')throw new ForbiddenException('Le propriétaire gère les liens entre projets.');
+  }
+  private async checkParent(db:Pick<Awaited<Storage['db']>,'select'>,id:string,parentId:string|null){
+    const checked=new Set([parse(uuid,id)]);
+    for(let current=parentId;current;){
+      if(checked.has(current))throw new BadRequestException('La hiérarchie des projets ne peut pas contenir de boucle.');
+      checked.add(current);
+      const [parent]=await db.select({id:projects.id,parentId:projects.parentId}).from(projects).where(eq(projects.id,current));
+      if(!parent)throw new NotFoundException('Projet parent introuvable.');
+      current=parent.parentId;
+    }
+  }
   @Get() async list(@Req() req:AtriumRequest) {
-    return (await this.db).select().from(projects).where(req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds)).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
+    const rows=await (await this.db).select().from(projects).where(req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds)).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
+    return rows.map(p=>({...p,parentId:p.parentId&&allowed(req.actor,p.parentId)?p.parentId:null}));
   }
   @Post() async create(@Body() body:unknown) {
-    const [saved] = await (await this.db).insert(projects).values(parse(projectInput,body)).returning();
-    return saved;
+    const input=parse(projectInput,body),id=randomUUID(),db=await this.db;
+    return db.transaction(async tx=>{
+      if(input.parentId){
+        await tx.execute(sql`lock table projects in share row exclusive mode`);
+        await this.checkParent(tx,id,input.parentId);
+      }
+      const [saved]=await tx.insert(projects).values({...input,id}).returning();
+      return saved;
+    });
   }
   @Patch(':projectId') async update(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
-    const input=parse(projectInput.partial(),body);
-    if (req.actor.kind==='assistant' && input.archived!==undefined) throw new ForbiddenException('Archivage réservé au propriétaire.');
+    const input=parse(projectInput.partial(),body),db=await this.db;
+    if(input.archived!==undefined||input.parentId!==undefined)this.owner(req);
     if (!Object.keys(input).length) throw new BadRequestException('Aucune modification.');
-    const [saved]=await (await this.db).update(projects).set(input).where(eq(projects.id,id)).returning();
-    return saved;
+    const saved=await db.transaction(async tx=>{
+      if(input.parentId!==undefined){
+        await tx.execute(sql`lock table projects in share row exclusive mode`);
+        await this.checkParent(tx,id,input.parentId);
+      }
+      const [row]=await tx.update(projects).set(input).where(eq(projects.id,id)).returning();
+      return row;
+    });
+    return {...saved,parentId:saved.parentId&&allowed(req.actor,saved.parentId)?saved.parentId:null};
   }
-  @Get(':projectId') async read(@Param('projectId') id:string) {
-    const project=await this.loadProject(id);
-    const db=await this.db;
-    const [epicRows,taskRows,memory]=await Promise.all([
+  @Post(':projectId/dependencies') async addDependency(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest){
+    this.owner(req);const {dependencyId}=parse(dependencyInput,body);
+    if(parse(uuid,id)===dependencyId)throw new BadRequestException('Un projet ne peut pas se référencer lui-même.');
+    await Promise.all([this.loadProject(id),this.loadProject(dependencyId)]);
+    await (await this.db).insert(projectDependencies).values({projectId:id,dependencyId}).onConflictDoNothing();
+    return {linked:true};
+  }
+  @Delete(':projectId/dependencies/:dependencyId') async removeDependency(@Param('projectId') id:string,@Param('dependencyId') dependencyId:string,@Req() req:AtriumRequest){
+    this.owner(req);await this.loadProject(id);
+    await (await this.db).delete(projectDependencies).where(and(eq(projectDependencies.projectId,id),eq(projectDependencies.dependencyId,parse(uuid,dependencyId))));
+    return {linked:false};
+  }
+  @Get(':projectId') async read(@Param('projectId') id:string,@Req() req:AtriumRequest) {
+    const project=await this.loadProject(id),db=await this.db;
+    const visible=req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds);
+    const parentId=project.parentId&&allowed(req.actor,project.parentId)?project.parentId:null;
+    const [epicRows,taskRows,memory,parentRows,children,dependencies]=await Promise.all([
       db.select().from(epics).where(eq(epics.projectId,id)).orderBy(asc(epics.createdAt),asc(epics.id)),
       db.select().from(tasks).where(eq(tasks.projectId,id)).orderBy(asc(tasks.createdAt),asc(tasks.id)),
       db.select().from(projectMemory).where(eq(projectMemory.projectId,id)).orderBy(desc(projectMemory.createdAt)),
+      parentId?db.select(refFields).from(projects).where(eq(projects.id,parentId)):[],
+      db.select(refFields).from(projects).where(and(eq(projects.parentId,id),visible)).orderBy(asc(projects.name)),
+      db.select(refFields).from(projectDependencies).innerJoin(projects,eq(projects.id,projectDependencies.dependencyId))
+        .where(and(eq(projectDependencies.projectId,id),visible)).orderBy(asc(projects.name)),
     ]);
     const reviewRows=taskRows.length ? await db.select().from(reviews).where(inArray(reviews.taskId,taskRows.map(t=>t.id))).orderBy(desc(reviews.createdAt)) : [];
-    return { project, epics:epicRows, tasks:taskRows, reviews:reviewRows, memory };
+    return { project:{...project,parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows, tasks:taskRows, reviews:reviewRows, memory };
   }
-  @Get(':projectId/report') async report(@Param('projectId') id:string) {
-    const {project,tasks,memory}=await this.read(id);
+  @Get(':projectId/report') async report(@Param('projectId') id:string,@Req() req:AtriumRequest) {
+    const {project,tasks,memory,parent,children,dependencies}=await this.read(id,req);
     const brief=(t:typeof tasks[number])=>({id:t.id,title:t.name,proof:t.evidence,nextAction:t.nextAction});
     return {
-      project:project.name, description:project.description, nextAction:project.nextAction,
+      project:project.name, description:project.description, nextAction:project.nextAction,parent,children,dependencies,
       completed:tasks.filter(t=>t.status==='done').map(brief),
       blocked:tasks.filter(t=>t.blocked).map(brief), needsDecision:tasks.filter(t=>t.needsDecision).map(brief),
       inProgress:tasks.filter(t=>t.status==='doing'||t.status==='ai_review').map(brief),

@@ -1,4 +1,5 @@
-import { boolean, index, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { boolean, check, index, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { priorities, stages } from '../shared/model';
 
 export const priority = pgEnum('priority', priorities);
@@ -10,7 +11,14 @@ export const projects = pgTable('projects', {
   id:uuid('id').defaultRandom().primaryKey(), name:text('name').notNull(),
   description:text('description').notNull(), nextAction:text('next_action').default('').notNull(),
   links:text('links').default('').notNull(), archived:boolean('archived').default(false).notNull(), createdAt:time(),
-});
+  parentId:uuid('parent_id').references(():AnyPgColumn=>projects.id,{onDelete:'set null'}),
+},t=>[index('projects_parent_idx').on(t.parentId),check('project_parent_not_self',sql`${t.parentId} <> ${t.id}`)]);
+export const projectDependencies = pgTable('project_dependencies',{
+  projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
+  dependencyId:uuid('dependency_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
+},t=>[primaryKey({columns:[t.projectId,t.dependencyId]}),index('project_dependency_idx').on(t.dependencyId),
+  check('project_dependency_not_self',sql`${t.projectId} <> ${t.dependencyId}`)]);
+
 export const epics = pgTable('epics', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
   name:text('name').notNull(), goal:text('goal').default('').notNull(), criteria:text('criteria').default('').notNull(),

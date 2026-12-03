@@ -5,7 +5,7 @@ import { projectPath, readRoute, type View } from '../shared/navigation';
 import './theme.css';
 
 type GithubConnection = {state:'unavailable'|'unregistered'|'uninstalled'|'connected';installUrl?:string;accounts?:{login:string;selection:'all'|'selected'}[]};
-type Editor = {kind:'project';item?:Project}|{kind:'epic';item?:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory'};
+type Editor = {kind:'project';item?:Project;parentId?:string}|{kind:'epic';item?:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory'};
 const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire', git:'Activité Git', alerts:'Alertes'};
 const pLabels={high:'Haute',normal:'Normale',low:'Basse'};
 const kindLabels={decision:'Décision',finding:'Constat',blocker:'Blocage'};
@@ -24,10 +24,10 @@ function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
   if(review.version!==task.version) return <span className="badge warning">Revue sur une version précédente</span>;
   return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Relu par':'Changements demandés par'} {review.reviewer}</span>;
 }
-function Dialog({editor,workspace,close,submit,error,busy}:{editor:Editor;workspace:Workspace|null;close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean}){
+function Dialog({editor,workspace,projects,close,submit,error,busy}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean}){
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(()=>{const dialog=ref.current; dialog?.showModal(); return ()=>dialog?.close();},[]);
-  const name=editor.kind==='project'?(editor.item?'Modifier le projet':'Nouveau projet'):editor.kind==='epic'?(editor.item?'Modifier l’epic':'Nouvel epic'):editor.kind==='task'?(editor.item?'Modifier la tâche':'Nouvelle tâche'):editor.kind==='review'?'Consigner une revue humaine':'Ajouter à la mémoire';
+  const name=editor.kind==='project'?(editor.item?'Modifier le projet':editor.parentId?'Nouveau sous-projet':'Nouveau projet'):editor.kind==='epic'?(editor.item?'Modifier l’epic':'Nouvel epic'):editor.kind==='task'?(editor.item?'Modifier la tâche':'Nouvelle tâche'):editor.kind==='review'?'Consigner une revue humaine':'Ajouter à la mémoire';
   return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();if(!busy)close();}}>
     <form onSubmit={submit} className="dialog-form">
       <header className="dialog-head"><h2 id="dialog-title">{name}</h2><button className="quiet" type="button" disabled={busy} onClick={close} aria-label="Fermer">×</button></header>
@@ -37,6 +37,10 @@ function Dialog({editor,workspace,close,submit,error,busy}:{editor:Editor;worksp
           <Field label="Description globale" name="description" value={editor.item?.description} wide required/>
           <Field label="Prochaine action" name="nextAction" value={editor.item?.nextAction}/>
           <Field label="Liens utiles" name="links" value={editor.item?.links} wide/>
+          <Select label="Projet parent" name="parentId" value={editor.item?.parentId??editor.parentId??''}>
+            <option value="">Aucun (projet principal)</option>
+            {projects.filter(p=>p.id!==editor.item?.id&&(!p.archived||p.id===editor.item?.parentId)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+          </Select>
         </>}
         {editor.kind==='epic'&&<>
           <Field label="Nom de l’epic" name="name" value={editor.item?.name} required/>
@@ -198,7 +202,7 @@ function App(){
     let path='/projects'+(workspace?'/'+workspace.project.id:'');
     let method='POST';let body:unknown;
     if(editor.kind==='project'){
-      path='/projects'+(editor.item?'/'+editor.item.id:''); method=editor.item?'PATCH':'POST';body=f('name','description','nextAction','links');
+      path='/projects'+(editor.item?'/'+editor.item.id:''); method=editor.item?'PATCH':'POST';body={...f('name','description','nextAction','links'),parentId:str(d,'parentId')||null};
     }else if(editor.kind==='epic'){
       path+='/epics'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';body=f('name','goal','criteria','priority');
     }else if(editor.kind==='task'){
@@ -252,6 +256,26 @@ function App(){
       const data=await api<{imported?:number}>('/projects/'+projectId+'/github/'+repo.id+(action==='sync'?'/sync':''),action==='sync'?'POST':'DELETE');
       setGitNotice(action==='sync'?((data.imported??0)+' événements lus. La timeline est à jour.'):'Dépôt délié.');await loadGit(projectId);
     }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
+  }
+  async function moveGit(e:FormEvent<HTMLFormElement>,repo:Repository){
+    e.preventDefault();if(!workspace||gitBusy)return;
+    const projectId=workspace.project.id,targetProjectId=str(new FormData(e.currentTarget),'targetProjectId');
+    if(!targetProjectId)return;
+    setGitBusy(true);setGitError('');setGitNotice('');
+    try{
+      await api('/projects/'+projectId+'/github/'+repo.id,'PATCH',{targetProjectId});
+      await loadGit(projectId);setGitNotice('Dépôt déplacé avec son historique.');
+    }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
+  }
+  async function changeDependency(id:string,method:'POST'|'DELETE'){
+    if(!workspace||!id||busy)return;
+    const projectId=workspace.project.id;
+    setBusy(true);setError('');
+    try{
+      await api('/projects/'+projectId+'/dependencies'+(method==='DELETE'?'/'+id:''),method,method==='POST'?{dependencyId:id}:undefined);
+      const refreshed=await api<Workspace>('/projects/'+projectId);
+      if(readRoute(location.pathname).projectId===projectId)setWorkspace(refreshed);
+    }catch(e){setError((e as Error).message);}finally{setBusy(false);}
   }
   async function loadAlerts(projectId:string,signal?:AbortSignal){
     setAlertError('');
@@ -313,20 +337,35 @@ function App(){
         <form onSubmit={login}><Field name="key" label="Clé d’accès" kind="password" required/><button className="primary" disabled={loading}>{loading?'Connexion…':'Ouvrir Atrium'}</button></form>
         {error&&<p role="alert" className="notice failure">{error}</p>}
       </section>:<>
-        {projectId&&<a href="/" onClick={follow} className="text-button project-back"><span aria-hidden="true">←</span> Retour aux projets</a>}
+        {projectId&&<a href={workspace?.parent?projectPath(workspace.parent.id):'/'} onClick={follow} className="text-button project-back"><span aria-hidden="true">←</span> {workspace?.parent?'Retour à '+workspace.parent.name:'Retour aux projets'}</a>}
         <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name||'Fiche projet':viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
         {view==='portfolio'?<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>:view==='project'?<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>:view==='backlog'?<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>:view==='board'?<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>:view==='memory'?<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>:null}</header>
         {error&&<p className="notice failure" role="alert">{error}</p>}{loading&&<p role="status">Chargement…</p>}
         {view==='portfolio'&&<>
           {githubConnection()}
-          <div className="metrics"><section className="panel"><span>Projets actifs</span><strong>{projects.filter(p=>!p.archived).length}</strong></section><section className="panel"><span>Archivés</span><strong>{projects.filter(p=>p.archived).length}</strong></section></div>
+          <div className="metrics"><section className="panel"><span>Projets principaux actifs</span><strong>{projects.filter(p=>!p.archived&&!p.parentId).length}</strong></section><section className="panel"><span>Archivés</span><strong>{projects.filter(p=>p.archived).length}</strong></section></div>
           <section className="panel"><div className="section-head"><h2>Projets</h2><label className="field"><span className="sr-only">Rechercher un projet</span><input aria-label="Rechercher un projet" placeholder="Rechercher…" value={search} onChange={e=>setSearch(e.target.value)}/></label></div>
-          {projects.length===0?<p className="empty">Aucun projet. Crée le premier, sans connexion Git requise.</p>:projects.filter(p=>p.name.toLowerCase().includes(search.toLowerCase())).map(p=><a className="project-row" key={p.id} href={projectPath(p.id)} onClick={follow}><span className="project-icon" aria-hidden="true">◇</span><span><strong>{p.name}</strong><small>{p.archived?'Archivé':'Actif'}</small></span><span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span></a>)}</section>
+          {projects.length===0?<p className="empty">Aucun projet. Crée le premier, sans connexion Git requise.</p>:projects.filter(p=>search.trim()?p.name.toLowerCase().includes(search.trim().toLowerCase()):!p.parentId).map(p=><a className="project-row" key={p.id} href={projectPath(p.id)} onClick={follow}><span className="project-icon" aria-hidden="true">◇</span><span><strong>{p.name}</strong><small>{p.archived?'Archivé':p.parentId?'Sous-projet':'Actif'}</small></span><span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span></a>)}</section>
         </>}
         {view==='project'&&workspace&&<>
           <div className="metrics"><section className="panel"><span>Tâches terminées</span><strong>{done} / {workspace.tasks.length}</strong></section><section className="panel"><span>Bloquées</span><strong>{blocked}</strong></section></div>
           <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><p className="preserve">{workspace.project.links}</p></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button></section></div>
           {report&&<section className="panel report"><h2>Compte rendu</h2>{([['Terminé',report.completed],['Bloqué',report.blocked],['À valider',report.needsDecision]] as const).map(([label,rows])=><div key={label}><h3>{label}</h3>{rows.length?rows.map(t=><p key={t.title}>{t.title}{t.proof?' · '+t.proof:''}</p>):<p>Aucun élément.</p>}</div>)}</section>}
+          <div className="split">
+            <section className="panel" aria-labelledby="subprojects-title">
+              <div className="section-head"><h2 id="subprojects-title">Sous-projets</h2><button className="soft" type="button" onClick={()=>edit({kind:'project',parentId:workspace.project.id})}>Ajouter un sous-projet</button></div>
+              {workspace.children.length===0?<p>Aucun sous-projet.</p>:workspace.children.map(p=><a key={p.id} className="relation-row text-button" href={projectPath(p.id)} onClick={follow}>{p.name}{p.archived?' (archivé)':''} <span aria-hidden="true">›</span></a>)}
+            </section>
+            <section className="panel" aria-labelledby="dependencies-title">
+              <h2 id="dependencies-title">Dépendances</h2><p>Projets utilisés, sans déplacer leurs tâches ni changer leur parent.</p>
+              {workspace.dependencies.map(p=><div key={p.id} className="repo-row"><a className="text-button" href={projectPath(p.id)} onClick={follow}>{p.name}{p.archived?' (archivé)':''}</a><button type="button" className="text-button" disabled={busy} onClick={()=>void changeDependency(p.id,'DELETE')} aria-label={'Retirer la dépendance '+p.name}>Retirer</button></div>)}
+              <form className="actions" onSubmit={e=>{e.preventDefault();void changeDependency(str(new FormData(e.currentTarget),'dependencyId'),'POST');}}>
+                <label className="field">Projet utilisé<select name="dependencyId" defaultValue="" required><option value="" disabled>Choisir un projet</option>
+                  {projects.filter(p=>p.id!==workspace.project.id&&!p.archived&&!workspace.dependencies.some(x=>x.id===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+                </select></label><button className="soft" disabled={busy}>Ajouter une dépendance</button>
+              </form>
+            </section>
+          </div>
           <button className="text-button" onClick={()=>void toggleArchive()}>{workspace.project.archived?'Désarchiver le projet':'Archiver le projet'}</button>
         </>}
         {view==='backlog'&&workspace&&<div className="backlog">
@@ -358,6 +397,10 @@ function App(){
             {git?.repositories.map(repo=><div key={repo.id} className="repo-row">
               <div><a className="text-button" href={'https://github.com/'+repo.name} target="_blank" rel="noreferrer">{repo.name}</a><p>{repo.branch} · {repo.lastSyncAt?'Dernière lecture : '+new Date(repo.lastSyncAt).toLocaleString('fr-FR'):'Pas encore synchronisé'}</p></div>
               <div className="actions"><button className="soft" onClick={()=>void gitAction(repo,'sync')} disabled={gitBusy}>Synchroniser</button><button className="text-button" onClick={()=>void gitAction(repo,'detach')} disabled={gitBusy}>Délier</button></div>
+              {workspace.children.some(p=>!p.archived)&&<form className="actions" onSubmit={e=>void moveGit(e,repo)}>
+                <label className="field">Déplacer vers un sous-projet<select name="targetProjectId" defaultValue="" required><option value="" disabled>Choisir un sous-projet</option>{workspace.children.filter(p=>!p.archived).map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select></label>
+                <button className="soft" disabled={gitBusy}>Déplacer le dépôt</button>
+              </form>}
             </div>)}
           </section>
           <section className="panel" aria-labelledby="github-timeline"><h2 id="github-timeline">Chronologie GitHub</h2>
@@ -395,7 +438,7 @@ function App(){
         </section>}
       </>}
     </main>
-    {editor&&<Dialog editor={editor} workspace={workspace} close={()=>setEditor(null)} submit={save} error={editError} busy={busy}/>}
+    {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy}/>}
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

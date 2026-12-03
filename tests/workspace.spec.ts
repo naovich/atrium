@@ -231,3 +231,52 @@ test('liens directs, historique navigateur et retour au portefeuille', async ({p
   await expect(page).toHaveURL('/');
   await expect(page.getByRole('heading',{name:'Portefeuille de projets'})).toBeVisible();
 });
+
+test('un parent, une dépendance séparée et un dépôt déplacé avec son historique', async ({request,page})=>{
+  const create=async (name:string,parentId?:string)=>{
+    const res=await request.post('/api/projects',{headers:auth,data:{name,description:'Essai isolé.',...(parentId?{parentId}:{})}});
+    expect(res.status()).toBe(201);
+    return res.json() as Promise<{id:string}>;
+  };
+  const parent=await create('Produit parent');
+  const child=await create('Module réutilisable',parent.id);
+  const other=await create('Autre produit');
+  const fixed='7bdf375d-58c5-476b-ae95-7c4c117cd4bb';
+  const path=(p:{id:string})=>'/api/projects/'+p.id;
+  const get=async (p:{id:string})=>(await request.get(path(p),{headers:auth})).json();
+  expect((await request.patch(path(parent),{headers:auth,data:{parentId:child.id}})).status()).toBe(400);
+  expect((await request.patch(path(parent).toUpperCase().replace('/API/PROJECTS/','/api/projects/'),{headers:auth,data:{parentId:child.id}})).status()).toBe(400);
+  expect((await request.post(path(other)+'/dependencies',{headers:auth,data:{dependencyId:child.id}})).ok()).toBeTruthy();
+  expect((await get(other)).children).toEqual([]);
+  expect((await get(other)).dependencies).toEqual([expect.objectContaining({id:child.id})]);
+  expect((await get(child)).parent.id).toBe(parent.id);
+  expect((await request.get(path(child),{headers:{Authorization:'Bearer atrium-test-assistant-reader-token-123'}})).status()).toBe(404);
+  await request.post('/api/projects/'+fixed+'/dependencies',{headers:auth,data:{dependencyId:child.id}});
+  const allowed=(await request.get('/api/projects/'+fixed,{headers:{Authorization:'Bearer atrium-test-assistant-reader-token-123'}}));
+  expect(allowed.ok()).toBeTruthy();
+  expect((await allowed.json()).dependencies).toEqual([]);
+  const data=await request.post(path(parent)+'/github',{headers:auth,data:{name:'demo/portable-module',branch:'main'}});
+  expect(data.ok()).toBeTruthy();
+  const repo=await data.json();
+  const {createHmac}=await import('node:crypto');
+  const push=JSON.stringify({repository:{full_name:'demo/portable-module'},ref:'refs/heads/main',commits:[{id:'c'.repeat(40),message:'Historique à conserver',timestamp:'2026-12-03T12:05:00Z'}]});
+  const signature=createHmac('sha256','atrium-test-webhook-secret-123456789').update(push).digest('hex');
+  expect((await request.post('/api/webhooks/github',{data:push,headers:{'content-type':'application/json','x-github-event':'push','x-hub-signature-256':'sha256='+signature}})).ok()).toBeTruthy();
+  const before=await (await request.get(path(parent)+'/github',{headers:auth})).json();
+  expect(before.events).toHaveLength(1);
+  const moved=await request.patch(path(parent)+'/github/'+repo.id,{headers:auth,data:{targetProjectId:child.id}});
+  expect(moved.ok()).toBeTruthy();
+  const after=await (await request.get(path(child)+'/github',{headers:auth})).json();
+  expect(after.repositories[0].id).toBe(repo.id);
+  expect(after.events[0].id).toBe(before.events[0].id);
+
+  await page.goto('/projets/'+parent.id);
+  await page.getByLabel('Clé d’accès').fill('atrium-pilot-test-key-not-production');
+  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  await page.getByRole('region',{name:'Sous-projets'}).getByRole('link',{name:'Module réutilisable'}).click();
+  await expect(page.getByRole('link',{name:'Retour à Produit parent'})).toBeVisible();
+  await page.getByRole('link',{name:'Backlog',exact:true}).click();
+  await expect(page.getByRole('button',{name:/Nouvel epic/})).toBeVisible();
+  await page.getByRole('link',{name:'Retour à Produit parent'}).click();
+  await expect(page.getByRole('heading',{name:'Produit parent',exact:true})).toBeVisible();
+});
