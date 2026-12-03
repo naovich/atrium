@@ -78,3 +78,38 @@ test('API protégée et contraintes projet / epic', async ({request})=>{
   expect(await report.json()).toMatchObject({project:'Projet B',completed:[{title:'Livrable prêt',proof:'Plan validé'}]});
 });
 
+
+test('passage de relais MCP et droits par projet', async ({request})=>{
+  const {Client}=await import('@modelcontextprotocol/sdk/client/index.js');
+  const {StdioClientTransport}=await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const projectId='7bdf375d-58c5-476b-ae95-7c4c117cd4bb';
+  const editor='atrium-test-assistant-editor-token-123';
+  const reader='atrium-test-assistant-reader-token-123';
+  const hidden=await request.post('/api/projects',{headers:auth,data:{name:'Projet réservé',description:'Non partagé avec Alix.'}});
+  const privateProject=await hidden.json() as {id:string};
+  const client=new Client({name:'atrium-test-client',version:'1.0'});
+  try {
+    await client.connect(new StdioClientTransport({
+      command:process.execPath,args:['dist/api/mcp/main.js'],
+      env:{ATRIUM_MCP_TOKEN:editor,ATRIUM_API_ORIGIN:'http://127.0.0.1:3000'}
+    }));
+    expect((await client.listTools()).tools.map(t=>t.name)).toContain('update_task');
+    const list=await client.callTool({name:'list_projects',arguments:{}});
+    expect(JSON.stringify(list)).toContain('Projet de test pour assistants');
+    expect(JSON.stringify(list)).not.toContain('Projet réservé');
+    const forbidden=await client.callTool({name:'read_project',arguments:{projectId:privateProject.id}});
+    expect(forbidden.isError).toBe(true);
+    const saved=await client.callTool({name:'create_task',arguments:{projectId,task:{name:'Transmettre à un autre assistant',nextAction:'Relire les preuves'}}});
+    expect(saved.isError).toBeFalsy();
+    const recorded=await client.callTool({name:'record_memory',arguments:{projectId,title:'Passage de relais',kind:'finding',notes:'Tâche créée depuis MCP.'}});
+    expect(recorded.isError).toBeFalsy();
+    const next=await request.get('/api/projects/'+projectId,{headers:{Authorization:'Bearer '+reader}});
+    expect(next.status()).toBe(200);
+    expect(await next.json()).toMatchObject({
+      tasks:[{name:'Transmettre à un autre assistant',nextAction:'Relire les preuves'}],
+      memory:[{title:'Passage de relais',author:'Alix (test)'}],
+    });
+    const deny=await request.post('/api/projects/'+projectId+'/tasks',{headers:{Authorization:'Bearer '+reader},data:{name:'Interdite'}});
+    expect(deny.status()).toBe(403);
+  } finally { await client.close(); }
+});

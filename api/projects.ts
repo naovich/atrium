@@ -1,5 +1,5 @@
-import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, Get, Injectable, NotFoundException, Param, Patch, Post, UnauthorizedException, UseGuards } from '@nestjs/common';
-import { timingSafeEqual } from 'node:crypto';
+import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { priorities, stages } from '../shared/model';
@@ -25,16 +25,38 @@ function parse<T>(schema:z.ZodType<T>, input:unknown):T {
   return result.data;
 }
 
+const credentials = z.array(z.strictObject({
+  name:title, sha256:z.string().regex(/^[a-f0-9]{64}$/),
+  projectIds:z.array(uuid).min(1), role:z.enum(['reader','editor']),
+})).max(100);
+type Actor = {kind:'owner'} | {kind:'assistant';name:string;projectIds:string[];role:'reader'|'editor'};
+type AtriumRequest = {headers:{authorization?:string};params:{projectId?:string};method:string;path:string;actor:Actor};
+
 @Injectable()
 export class AccessGuard implements CanActivate {
   private readonly key = Buffer.from(process.env.ATRIUM_ACCESS_KEY ?? '');
+  private readonly agents = credentials.parse(JSON.parse(process.env.ATRIUM_AGENT_CREDENTIALS ?? '[]'));
   constructor() {
     if (this.key.length < 24) throw new Error('ATRIUM_ACCESS_KEY must contain at least 24 characters');
+    if (new Set(this.agents.map(agent=>agent.sha256)).size!==this.agents.length) throw new Error('Duplicate assistant credential');
   }
   canActivate(ctx:ExecutionContext) {
-    const header = ctx.switchToHttp().getRequest().headers.authorization;
+    const req = ctx.switchToHttp().getRequest<AtriumRequest>();
+    const header = req.headers.authorization;
     const token = Buffer.from(typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : '');
-    if (token.length !== this.key.length || !timingSafeEqual(token,this.key)) throw new UnauthorizedException('Clé d’accès invalide.');
+    if (token.length===this.key.length && timingSafeEqual(token,this.key)) {
+      req.actor={kind:'owner'};
+      return true;
+    }
+    const digest=createHash('sha256').update(token).digest();
+    const agent=token.length>=32 ? this.agents.find(a=>timingSafeEqual(digest,Buffer.from(a.sha256,'hex'))) : undefined;
+    if(!agent) throw new UnauthorizedException('Clé d’accès invalide.');
+    const projectId=req.params.projectId;
+    if(projectId&&!agent.projectIds.includes(projectId)) throw new NotFoundException('Projet introuvable.');
+    if(req.method!=='GET'&&(agent.role!=='editor'||!projectId||ctx.getHandler().name==='review')) {
+      throw new ForbiddenException('Cette action n’est pas autorisée pour cet assistant.');
+    }
+    req.actor={kind:'assistant',name:agent.name,projectIds:agent.projectIds,role:agent.role};
     return true;
   }
 }
@@ -67,16 +89,17 @@ export class AtriumController {
     }
   }
 
-  @Get() async list() {
-    return (await this.db).select().from(projects).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
+  @Get() async list(@Req() req:AtriumRequest) {
+    return (await this.db).select().from(projects).where(req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds)).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
   }
   @Post() async create(@Body() body:unknown) {
     const [saved] = await (await this.db).insert(projects).values(parse(projectInput,body)).returning();
     return saved;
   }
-  @Patch(':projectId') async update(@Param('projectId') id:string,@Body() body:unknown) {
+  @Patch(':projectId') async update(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
     const input=parse(projectInput.partial(),body);
+    if (req.actor.kind==='assistant' && input.archived!==undefined) throw new ForbiddenException('Archivage réservé au propriétaire.');
     if (!Object.keys(input).length) throw new BadRequestException('Aucune modification.');
     const [saved]=await (await this.db).update(projects).set(input).where(eq(projects.id,id)).returning();
     return saved;
@@ -136,9 +159,10 @@ export class AtriumController {
     const [saved]=await (await this.db).insert(reviews).values({...parse(reviewInput,body),taskId}).returning();
     return saved;
   }
-  @Post(':projectId/memory') async saveMemory(@Param('projectId') id:string,@Body() body:unknown) {
+  @Post(':projectId/memory') async saveMemory(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
-    const [saved]=await (await this.db).insert(projectMemory).values({...parse(memoryInput,body),projectId:id}).returning();
+    const data=parse(memoryInput,body);
+    const [saved]=await (await this.db).insert(projectMemory).values({...data,author:req.actor.kind==='assistant'?req.actor.name:data.author,projectId:id}).returning();
     return saved;
   }
 }

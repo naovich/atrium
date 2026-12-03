@@ -12,11 +12,13 @@
     "typecheck": "tsc --noEmit -p tsconfig.api.json && tsc --noEmit -p tsconfig.json",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "pretest": "npm run build:api"
+    "pretest": "npm run build:api",
+    "start:mcp": "node dist/api/mcp/main.js"
   },
   "type": "commonjs",
   "private": true,
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@nestjs/common": "11.2.12",
     "@nestjs/core": "11.2.12",
     "@nestjs/platform-express": "11.2.12",

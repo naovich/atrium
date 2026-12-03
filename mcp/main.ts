@@ -1,0 +1,50 @@
+import 'dotenv/config';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+import { priorities, stages } from '../shared/model';
+
+const origin=new URL(process.env.ATRIUM_API_ORIGIN??'http://127.0.0.1:3000');
+if (origin.username || origin.password || origin.pathname!=='/' || origin.search || origin.hash ||
+    (origin.protocol!=='https:' && !(origin.protocol==='http:' && ['localhost','127.0.0.1','[::1]'].includes(origin.hostname)))) {
+  throw new Error('ATRIUM_API_ORIGIN must be an HTTPS origin or localhost.');
+}
+const key=process.env.ATRIUM_MCP_TOKEN;
+if (!key||key.length<32) throw new Error('Configure an assistant token in ATRIUM_MCP_TOKEN; do not use the owner key.');
+const actor=process.env.ATRIUM_MCP_NAME??'Assistant MCP';
+const server=new McpServer({name:'atrium',version:'0.1.0'});
+const id=z.uuid();
+const title=z.string().trim().min(1).max(160);
+const details=z.string().trim().max(12000);
+const short=z.string().trim().max(250);
+
+async function call(method:string,path:string,body?:unknown){
+  try {
+    const response=await fetch(new URL('/api/projects'+path,origin),{
+      method,redirect:'error',signal:AbortSignal.timeout(10_000),
+      headers:{Authorization:'Bearer '+key, ...(body===undefined?{}:{'Content-Type':'application/json'})},
+      body:body===undefined?undefined:JSON.stringify(body),
+    });
+    const data=await response.json().catch(()=>({message:'Réponse API illisible.'}));
+    return {isError:!response.ok,content:[{type:'text' as const,text:JSON.stringify(data,null,2)}]};
+  } catch {
+    return {isError:true,content:[{type:'text' as const,text:'API Atrium indisponible.'}]};
+  }
+}
+server.registerTool('list_projects',{description:'Lister les projets accessibles à cet assistant.',inputSchema:{},annotations:{readOnlyHint:true}},()=>call('GET',''));
+server.registerTool('read_project',{description:'Lire la description, le backlog, la mémoire et les revues d’un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId));
+server.registerTool('project_report',{description:'Lister les réalisations, blocages, décisions attendues et preuves récentes.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/report'));
+server.registerTool('update_project',{description:'Mettre à jour la description et la prochaine action d’un projet existant.',inputSchema:{projectId:id, changes:z.strictObject({name:title.optional(),description:details.min(1).optional(),nextAction:details.optional(),links:details.optional()})}},({projectId,changes})=>call('PATCH','/'+projectId,changes));
+const epicData=z.strictObject({name:title,goal:details.optional(),criteria:details.optional(),priority:z.enum(priorities).optional()});
+server.registerTool('create_epic',{description:'Créer un epic pour un projet.',inputSchema:{projectId:id,epic:epicData}},({projectId,epic})=>call('POST','/'+projectId+'/epics',epic));
+server.registerTool('update_epic',{description:'Modifier l’objectif, les critères ou la priorité d’un epic.',inputSchema:{projectId:id,epicId:id,changes:epicData.partial()}},({projectId,epicId,changes})=>call('PATCH','/'+projectId+'/epics/'+epicId,changes));
+const taskData=z.strictObject({
+  name:title,epicId:id.nullable().optional(),description:details.optional(),criteria:details.optional(),evidence:details.optional(),
+  nextAction:details.optional(),priority:z.enum(priorities).optional(),status:z.enum(stages).optional(),
+  assignee:short.optional(),version:short.optional(),blocked:z.boolean().optional(),needsDecision:z.boolean().optional(),
+});
+server.registerTool('create_task',{description:'Ajouter une tâche au backlog, avec ou sans epic.',inputSchema:{projectId:id,task:taskData}},({projectId,task})=>call('POST','/'+projectId+'/tasks',task));
+server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut et les preuves. Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,changes:taskData.partial()}},({projectId,taskId,changes})=>call('PATCH','/'+projectId+'/tasks/'+taskId,changes));
+server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>call('POST','/'+projectId+'/memory',{...entry,author:actor}));
+void server.connect(new StdioServerTransport()).catch((error:unknown)=>{console.error(error);process.exitCode=1;});
+

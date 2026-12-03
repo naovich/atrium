@@ -1,4 +1,12 @@
+import { createHash } from 'node:crypto';
 import { defineConfig } from '@playwright/test';
+
+const hash=(token:string)=>createHash('sha256').update(token).digest('hex');
+const projectIds=['7bdf375d-58c5-476b-ae95-7c4c117cd4bb'];
+const agents=JSON.stringify([
+  {name:'Alix (test)',role:'editor',projectIds,sha256:hash('atrium-test-assistant-editor-token-123')},
+  {name:'Observateur (test)',role:'reader',projectIds,sha256:hash('atrium-test-assistant-reader-token-123')},
+]);
 
 export default defineConfig({
   testDir:'tests', fullyParallel:false, workers:1,
@@ -8,7 +16,7 @@ export default defineConfig({
   },
   webServer:[
     { command:'npm run start:api', url:'http://127.0.0.1:3000/api/projects', timeout:35000,
-      env:{NODE_ENV:'test',ATRIUM_TEST_DB:'memory',ATRIUM_ACCESS_KEY:'atrium-pilot-test-key-not-production'} },
+      env:{NODE_ENV:'test',ATRIUM_TEST_DB:'memory',ATRIUM_ACCESS_KEY:'atrium-pilot-test-key-not-production',ATRIUM_AGENT_CREDENTIALS:agents} },
     { command:'npm run dev:web -- --port 4173 --strictPort', url:'http://127.0.0.1:4173', timeout:35000 },
   ],
 });

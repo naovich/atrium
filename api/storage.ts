@@ -2,6 +2,7 @@ import { Injectable, OnApplicationShutdown } from '@nestjs/common';
 import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js';
 import type { PGlite } from '@electric-sql/pglite';
 import postgres from 'postgres';
+import { projects } from './schema';
 
 @Injectable()
 export class Storage implements OnApplicationShutdown {
@@ -19,6 +20,10 @@ export class Storage implements OnApplicationShutdown {
       this.testClient = new PGlite();
       const testDb = devDrizzle(this.testClient);
       await migrate(testDb, { migrationsFolder:'drizzle' });
+      await testDb.insert(projects).values({
+        id:'7bdf375d-58c5-476b-ae95-7c4c117cd4bb',name:'Projet de test pour assistants',
+        description:'Projet de démonstration isolé.',
+      });
       // Both adapters support the PostgreSQL query-builder operations used by this module.
       return testDb as unknown as ReturnType<typeof postgresDrizzle>;
     }
