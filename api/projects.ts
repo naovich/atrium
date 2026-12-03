@@ -1,0 +1,145 @@
+import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, Get, Injectable, NotFoundException, Param, Patch, Post, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { timingSafeEqual } from 'node:crypto';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { z } from 'zod';
+import { priorities, stages } from '../shared/model';
+import { epics, projectMemory, projects, reviews, tasks } from './schema';
+import { Storage } from './storage';
+
+const uuid = z.uuid();
+const title = z.string().trim().min(1).max(160);
+const details = z.string().trim().max(12000);
+const short = z.string().trim().max(250);
+const projectInput = z.strictObject({ name:title, description:details.min(1), nextAction:details.optional(), links:details.optional(), archived:z.boolean().optional() });
+const epicInput = z.strictObject({ name:title, goal:details.optional(), criteria:details.optional(), priority:z.enum(priorities).optional() });
+const taskInput = z.strictObject({
+  name:title, epicId:uuid.nullable().optional(), description:details.optional(), criteria:details.optional(), evidence:details.optional(),
+  nextAction:details.optional(), status:z.enum(stages).optional(), priority:z.enum(priorities).optional(), assignee:short.optional(),
+  version:short.optional(), blocked:z.boolean().optional(), needsDecision:z.boolean().optional(),
+});
+const reviewInput = z.strictObject({ reviewer:title, verdict:z.enum(['approved','changes']), version:short.min(1), notes:details.optional() });
+const memoryInput = z.strictObject({ kind:z.enum(['decision','finding','blocker']), title, notes:details.min(1), source:details.optional(), author:title });
+function parse<T>(schema:z.ZodType<T>, input:unknown):T {
+  const result = schema.safeParse(input);
+  if (!result.success) throw new BadRequestException(result.error.issues.map(i=>i.path.join('.') + ': ' + i.message));
+  return result.data;
+}
+
+@Injectable()
+export class AccessGuard implements CanActivate {
+  private readonly key = Buffer.from(process.env.ATRIUM_ACCESS_KEY ?? '');
+  constructor() {
+    if (this.key.length < 24) throw new Error('ATRIUM_ACCESS_KEY must contain at least 24 characters');
+  }
+  canActivate(ctx:ExecutionContext) {
+    const header = ctx.switchToHttp().getRequest().headers.authorization;
+    const token = Buffer.from(typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : '');
+    if (token.length !== this.key.length || !timingSafeEqual(token,this.key)) throw new UnauthorizedException('Clé d’accès invalide.');
+    return true;
+  }
+}
+
+@Controller('projects')
+@UseGuards(AccessGuard)
+export class AtriumController {
+  constructor(private readonly storage:Storage) {}
+  private get db() { return this.storage.db; }
+  private async loadProject(id:string) {
+    const [project] = await (await this.db).select().from(projects).where(eq(projects.id,parse(uuid,id))).limit(1);
+    if (!project) throw new NotFoundException('Projet introuvable.');
+    return project;
+  }
+  private async loadTask(projectId:string,id:string) {
+    const [task] = await (await this.db).select().from(tasks)
+      .where(and(eq(tasks.id,parse(uuid,id)),eq(tasks.projectId,projectId))).limit(1);
+    if (!task) throw new NotFoundException('Tâche introuvable.');
+    return task;
+  }
+  private async checkEpic(projectId:string,id?:string|null) {
+    if (!id) return;
+    const [epic] = await (await this.db).select({ id:epics.id }).from(epics)
+      .where(and(eq(epics.id,id),eq(epics.projectId,projectId))).limit(1);
+    if (!epic) throw new BadRequestException('Cet epic ne fait pas partie du projet.');
+  }
+  private checkDone(task:{status?:string;criteria?:string;evidence?:string;blocked?:boolean;needsDecision?:boolean}) {
+    if (task.status==='done' && (!task.criteria?.trim() || !task.evidence?.trim() || task.blocked || task.needsDecision)) {
+      throw new BadRequestException('Pour terminer la tâche, indique ses critères et une preuve de validation, puis lève tout blocage ou décision en attente.');
+    }
+  }
+
+  @Get() async list() {
+    return (await this.db).select().from(projects).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
+  }
+  @Post() async create(@Body() body:unknown) {
+    const [saved] = await (await this.db).insert(projects).values(parse(projectInput,body)).returning();
+    return saved;
+  }
+  @Patch(':projectId') async update(@Param('projectId') id:string,@Body() body:unknown) {
+    await this.loadProject(id);
+    const input=parse(projectInput.partial(),body);
+    if (!Object.keys(input).length) throw new BadRequestException('Aucune modification.');
+    const [saved]=await (await this.db).update(projects).set(input).where(eq(projects.id,id)).returning();
+    return saved;
+  }
+  @Get(':projectId') async read(@Param('projectId') id:string) {
+    const project=await this.loadProject(id);
+    const db=await this.db;
+    const [epicRows,taskRows,memory]=await Promise.all([
+      db.select().from(epics).where(eq(epics.projectId,id)).orderBy(asc(epics.createdAt),asc(epics.id)),
+      db.select().from(tasks).where(eq(tasks.projectId,id)).orderBy(asc(tasks.createdAt),asc(tasks.id)),
+      db.select().from(projectMemory).where(eq(projectMemory.projectId,id)).orderBy(desc(projectMemory.createdAt)),
+    ]);
+    const reviewRows=taskRows.length ? await db.select().from(reviews).where(inArray(reviews.taskId,taskRows.map(t=>t.id))).orderBy(desc(reviews.createdAt)) : [];
+    return { project, epics:epicRows, tasks:taskRows, reviews:reviewRows, memory };
+  }
+  @Get(':projectId/report') async report(@Param('projectId') id:string) {
+    const {project,tasks,memory}=await this.read(id);
+    const brief=(t:typeof tasks[number])=>({id:t.id,title:t.name,proof:t.evidence,nextAction:t.nextAction});
+    return {
+      project:project.name, description:project.description, nextAction:project.nextAction,
+      completed:tasks.filter(t=>t.status==='done').map(brief),
+      blocked:tasks.filter(t=>t.blocked).map(brief), needsDecision:tasks.filter(t=>t.needsDecision).map(brief),
+      inProgress:tasks.filter(t=>t.status==='doing'||t.status==='ai_review').map(brief),
+      decisions:memory.filter(m=>m.kind==='decision').map(m=>({id:m.id,title:m.title,source:m.source})),
+    };
+  }
+  @Post(':projectId/epics') async createEpic(@Param('projectId') id:string,@Body() body:unknown) {
+    await this.loadProject(id);
+    const [saved]=await (await this.db).insert(epics).values({ ...parse(epicInput,body), projectId:id }).returning();
+    return saved;
+  }
+  @Patch(':projectId/epics/:epicId') async updateEpic(@Param('projectId') id:string,@Param('epicId') epicId:string,@Body() body:unknown) {
+    await this.loadProject(id); await this.checkEpic(id,parse(uuid,epicId));
+    const input=parse(epicInput.partial(),body);
+    if (!Object.keys(input).length) throw new BadRequestException('Aucune modification.');
+    const [saved]=await (await this.db).update(epics).set(input).where(and(eq(epics.id,epicId),eq(epics.projectId,id))).returning();
+    return saved;
+  }
+  @Post(':projectId/tasks') async createTask(@Param('projectId') id:string,@Body() body:unknown) {
+    await this.loadProject(id);
+    const data=parse(taskInput,body);
+    await this.checkEpic(id,data.epicId); this.checkDone(data);
+    const [saved]=await (await this.db).insert(tasks).values({...data,projectId:id}).returning();
+    return saved;
+  }
+  @Patch(':projectId/tasks/:taskId') async updateTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown) {
+    await this.loadProject(id);
+    const current=await this.loadTask(id,taskId);
+    const data=parse(taskInput.partial(),body);
+    if (!Object.keys(data).length) throw new BadRequestException('Aucune modification.');
+    await this.checkEpic(id,data.epicId); this.checkDone({...current,...data});
+    const [saved]=await (await this.db).update(tasks).set(data).where(and(eq(tasks.id,taskId),eq(tasks.projectId,id))).returning();
+    return saved;
+  }
+  @Post(':projectId/tasks/:taskId/reviews') async review(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown) {
+    await this.loadProject(id); await this.loadTask(id,taskId);
+    const [saved]=await (await this.db).insert(reviews).values({...parse(reviewInput,body),taskId}).returning();
+    return saved;
+  }
+  @Post(':projectId/memory') async saveMemory(@Param('projectId') id:string,@Body() body:unknown) {
+    await this.loadProject(id);
+    const [saved]=await (await this.db).insert(projectMemory).values({...parse(memoryInput,body),projectId:id}).returning();
+    return saved;
+  }
+}
+

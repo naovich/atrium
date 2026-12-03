@@ -22,10 +22,13 @@ Le premier pilote se fera avec **Alix** sur **Shenron** : lire le contexte depui
 
 | Couche | Technologie |
 | --- | --- |
-| Interface web | React et TypeScript, avec Vite |
+| Interface web | React, TypeScript, Vite et Tailwind CSS |
 | Backend et API | NestJS |
-| Base de données | PostgreSQL |
+| Base de données | PostgreSQL et Drizzle ORM |
 
 ## État du dépôt
 
-La branche principale est `main`. Ce dépôt contient pour l’instant la documentation initiale ; le frontend, le backend et la base ne sont pas encore initialisés.
+La branche principale est `main`. Cette branche contient la première tranche locale : projets, epics, tâches, revues humaines, mémoire et compte rendu. L’intégration GitHub et la connexion Alix restent à venir.
+
+- [Lancer et tester Atrium](DEVELOPMENT.md)
+- [Backlog produit et technique](BACKLOG.md)

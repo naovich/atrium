@@ -1,0 +1,213 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { priorities, stages, stageLabels, type Epic, type Project, type Task, type Workspace } from '../shared/model';
+import './theme.css';
+
+type View = 'portfolio'|'project'|'backlog'|'board'|'memory';
+type Editor = {kind:'project';item?:Project}|{kind:'epic';item?:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory'};
+const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire'};
+const pLabels={high:'Haute',normal:'Normale',low:'Basse'};
+const kindLabels={decision:'Décision',finding:'Constat',blocker:'Blocage'};
+function str(data:FormData,key:string){ return String(data.get(key)??'').trim(); }
+
+function Field({label,name,value,wide,required,kind}:{label:string;name:string;value?:string;wide?:boolean;required?:boolean;kind?:string}){
+  return <label className="field">{label}{wide?<textarea name={name} defaultValue={value} required={required} rows={3}/>:<input name={name} defaultValue={value} required={required} type={kind??'text'}/>}</label>;
+}
+function Select({label,name,value,children}:{label:string;name:string;value?:string;children:ReactNode}){
+  return <label className="field">{label}<select name={name} defaultValue={value}>{children}</select></label>;
+}
+function PriorityField({value}:{value?:string}){ return <Select label="Priorité" name="priority" value={value??'normal'}>{priorities.map(p=><option key={p} value={p}>{pLabels[p]}</option>)}</Select>; }
+function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
+  const review = workspace.reviews.find(r=>r.taskId===task.id);
+  if(!review) return <span className="badge">Non relu par un humain</span>;
+  if(review.version!==task.version) return <span className="badge warning">Revue sur une version précédente</span>;
+  return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Relu par':'Changements demandés par'} {review.reviewer}</span>;
+}
+function Dialog({editor,workspace,close,submit,error,busy}:{editor:Editor;workspace:Workspace|null;close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean}){
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(()=>{const dialog=ref.current; dialog?.showModal(); return ()=>dialog?.close();},[]);
+  const name=editor.kind==='project'?(editor.item?'Modifier le projet':'Nouveau projet'):editor.kind==='epic'?(editor.item?'Modifier l’epic':'Nouvel epic'):editor.kind==='task'?(editor.item?'Modifier la tâche':'Nouvelle tâche'):editor.kind==='review'?'Consigner une revue humaine':'Ajouter à la mémoire';
+  return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();if(!busy)close();}}>
+    <form onSubmit={submit} className="dialog-form">
+      <header className="dialog-head"><h2 id="dialog-title">{name}</h2><button className="quiet" type="button" disabled={busy} onClick={close} aria-label="Fermer">×</button></header>
+      <div className="dialog-body">
+        {editor.kind==='project'&&<>
+          <Field label="Nom du projet" name="name" value={editor.item?.name} required/>
+          <Field label="Description globale" name="description" value={editor.item?.description} wide required/>
+          <Field label="Prochaine action" name="nextAction" value={editor.item?.nextAction}/>
+          <Field label="Liens utiles" name="links" value={editor.item?.links} wide/>
+        </>}
+        {editor.kind==='epic'&&<>
+          <Field label="Nom de l’epic" name="name" value={editor.item?.name} required/>
+          <Field label="Objectif" name="goal" value={editor.item?.goal} wide/>
+          <Field label="Critères de fin" name="criteria" value={editor.item?.criteria} wide/>
+          <PriorityField value={editor.item?.priority}/>
+        </>}
+        {editor.kind==='task'&&<>
+          <Field label="Titre de la tâche" name="name" value={editor.item?.name} required/>
+          <div className="field-grid">
+            <Select label="Epic" name="epicId" value={editor.item?.epicId??editor.epicId??''}>
+              <option value="">À classer</option>{workspace?.epics.map(e=><option value={e.id} key={e.id}>{e.name}</option>)}
+            </Select>
+            <Select label="Statut" name="status" value={editor.item?.status??'todo'}>{stages.map(s=><option key={s} value={s}>{stageLabels[s]}</option>)}</Select>
+            <PriorityField value={editor.item?.priority}/>
+            <Field label="Responsable" name="assignee" value={editor.item?.assignee}/>
+          </div>
+          <Field label="Description" name="description" value={editor.item?.description} wide/>
+          <Field label="Critères de fin" name="criteria" value={editor.item?.criteria} wide/>
+          <Field label="Preuve de validation" name="evidence" value={editor.item?.evidence} wide/>
+          <Field label="Commit ou version du livrable" name="version" value={editor.item?.version}/>
+          <Field label="Prochaine action" name="nextAction" value={editor.item?.nextAction}/>
+          <div className="check-row"><label><input type="checkbox" name="blocked" defaultChecked={editor.item?.blocked}/> Bloquée</label><label><input type="checkbox" name="needsDecision" defaultChecked={editor.item?.needsDecision}/> À valider</label></div>
+        </>}
+        {editor.kind==='review'&&<>
+          <p>Cette revue n’est pas nécessaire pour terminer la tâche.</p>
+          <Field label="Nom du relecteur" name="reviewer" required/>
+          <Field label="Version relue (commit, tag ou référence)" name="version" value={editor.item.version} required/>
+          <Select label="Avis" name="verdict"><option value="approved">Validée</option><option value="changes">Changements demandés</option></Select>
+          <Field label="Remarques" name="notes" wide/>
+        </>}
+        {editor.kind==='memory'&&<>
+          <Select label="Type" name="kind">{Object.entries(kindLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}</Select>
+          <Field label="Titre" name="title" required/>
+          <Field label="Contexte ou raison" name="notes" wide required/>
+          <Field label="Source (lien ou référence)" name="source"/>
+          <Field label="Auteur" name="author" required/>
+        </>}
+        {error&&<p role="alert" className="notice failure">{error}</p>}
+      </div>
+      <footer className="dialog-foot"><button type="button" className="soft" onClick={close} disabled={busy}>Annuler</button><button type="submit" className="primary" disabled={busy}>{busy?'Enregistrement…':'Enregistrer'}</button></footer>
+    </form>
+  </dialog>;
+}
+
+function App(){
+  const [key,setKey]=useState(''), [projects,setProjects]=useState<Project[]>([]), [workspace,setWorkspace]=useState<Workspace|null>(null);
+  const [view,setView]=useState<View>('portfolio'), [editor,setEditor]=useState<Editor|null>(null);
+  const [error,setError]=useState(''),[editError,setEditError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
+  const [search,setSearch]=useState(''),[epicFilter,setEpicFilter]=useState('all'), [theme,setTheme]=useState(()=>localStorage.getItem('atrium-theme')==='light'?'light':'dark');
+  const [report,setReport]=useState<{completed:{title:string;proof:string}[];blocked:{title:string;proof:string}[];needsDecision:{title:string;proof:string}[]}|null>(null);
+  useEffect(()=>{document.documentElement.dataset.theme=theme; localStorage.setItem('atrium-theme',theme);},[theme]);
+  async function api<T>(path:string,method='GET',body?:unknown,credential=key):Promise<T>{
+    const res=await fetch('/api'+path,{method,headers:{Authorization:'Bearer '+credential,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
+    const data=await res.json().catch(()=>null);
+    if(!res.ok) throw new Error(Array.isArray(data?.message)?data.message.join(' · '):(data?.message??'Service Atrium indisponible.'));
+    return data as T;
+  }
+  async function login(e:FormEvent<HTMLFormElement>){
+    e.preventDefault(); const value=str(new FormData(e.currentTarget),'key');
+    setLoading(true);setError('');
+    try{setProjects(await api<Project[]>('/projects','GET',undefined,value));setKey(value);}catch(e){setError((e as Error).message);}finally{setLoading(false);}
+  }
+  async function selectProject(id:string,next:View='project'){
+    setLoading(true);setError('');setReport(null);
+    try{setWorkspace(await api<Workspace>('/projects/'+id));setView(next);setEpicFilter('all');}catch(e){setError((e as Error).message);}finally{setLoading(false);}
+  }
+  function edit(value:Editor){setEditError('');setEditor(value);}
+  async function save(e:FormEvent<HTMLFormElement>){
+    e.preventDefault(); if(!editor||busy)return;
+    const d=new FormData(e.currentTarget); const f=(...keys:string[])=>Object.fromEntries(keys.map(k=>[k,str(d,k)]));
+    let path='/projects'+(workspace?'/'+workspace.project.id:'');
+    let method='POST';let body:unknown;
+    if(editor.kind==='project'){
+      path='/projects'+(editor.item?'/'+editor.item.id:''); method=editor.item?'PATCH':'POST';body=f('name','description','nextAction','links');
+    }else if(editor.kind==='epic'){
+      path+='/epics'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';body=f('name','goal','criteria','priority');
+    }else if(editor.kind==='task'){
+      path+='/tasks'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';
+      body={...f('name','status','priority','assignee','description','criteria','evidence','version','nextAction'),epicId:str(d,'epicId')||null,blocked:d.has('blocked'),needsDecision:d.has('needsDecision')};
+    }else if(editor.kind==='review'){
+      path+='/tasks/'+editor.item.id+'/reviews';body=f('reviewer','verdict','version','notes');
+    }else{
+      path+='/memory';body=f('kind','title','notes','source','author');
+    }
+    setBusy(true);setEditError('');
+    let saved:{id:string};
+    try{saved=await api(path,method,body);}catch(e){setEditError((e as Error).message);setBusy(false);return;}
+    setEditor(null);setBusy(false);setReport(null);
+    try{
+      if(editor.kind==='project'){
+        setProjects(await api<Project[]>('/projects'));
+        await selectProject(saved.id,'project');
+      }else if(workspace){setWorkspace(await api<Workspace>('/projects/'+workspace.project.id));}
+    }catch{setError('Modification enregistrée. Le rechargement de la vue a échoué.');}
+  }
+  const done=workspace?.tasks.filter(t=>t.status==='done').length??0;
+  const blocked=workspace?.tasks.filter(t=>t.blocked).length??0;
+  const relevant=workspace?.tasks.filter(t=>epicFilter==='all'||(t.epicId??'none')===epicFilter)??[];
+  async function refreshReport(){
+    if(!workspace)return;setError('');
+    try{setReport(await api<NonNullable<typeof report>>('/projects/'+workspace.project.id+'/report'));}catch(e){setError((e as Error).message);}
+  }
+  async function toggleArchive(){
+    if(!workspace)return;setError('');
+    try{
+      const updated=await api<Project>('/projects/'+workspace.project.id,'PATCH',{archived:!workspace.project.archived});
+      setWorkspace({...workspace,project:updated});setProjects(p=>p.map(x=>x.id===updated.id?updated:x));
+    }catch(e){setError((e as Error).message);}
+  }
+  function drawTask(t:Task){
+    if(!workspace)return null;
+    return <article className="task-card" key={t.id}>
+      <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{t.name}</button>
+      {t.nextAction&&<p>{t.nextAction}</p>}
+      <div className="tags">{t.blocked&&<span className="badge warning">Bloquée</span>}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}</div>
+      <footer><span>{t.assignee||pLabels[t.priority]}</span><button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button></footer>
+      {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><p key={r.id}>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>)}</details>}
+    </article>;
+  }
+
+  return <div className="app">
+    <aside className="sidebar">
+      <div className="brand"><span className="brand-mark" aria-hidden="true">▥</span><strong>Atrium</strong></div>
+      <p className="sidebar-label">ESPACE DE TRAVAIL</p>
+      <nav aria-label="Navigation principale">
+        {(Object.keys(viewLabels) as View[]).map((v,i)=><button key={v} disabled={!key||(v!=='portfolio'&&!workspace)} aria-current={v===view?'page':undefined} onClick={()=>setView(v)}><span aria-hidden="true">{['⌂','◇','≡','▥','○'][i]}</span>{viewLabels[v]}</button>)}
+      </nav>
+      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{key&&<button className="text-button" onClick={()=>{setKey('');setProjects([]);setWorkspace(null);setView('portfolio');setReport(null);}}>Verrouiller</button>}</div>
+    </aside>
+    <main className="main">
+      {!key?<section className="panel login">
+        <p className="eyebrow">ESPACE PRIVÉ</p><h1>Tous tes projets au même endroit.</h1><p>Saisis la clé d’accès définie pour cette instance Atrium.</p>
+        <form onSubmit={login}><Field name="key" label="Clé d’accès" kind="password" required/><button className="primary" disabled={loading}>{loading?'Connexion…':'Ouvrir Atrium'}</button></form>
+        {error&&<p role="alert" className="notice failure">{error}</p>}
+      </section>:<>
+        <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name:viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
+        {view==='portfolio'?<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>:view==='project'?<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>:view==='backlog'?<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>:view==='board'?<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>:<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>}</header>
+        {error&&<p className="notice failure" role="alert">{error}</p>}{loading&&<p role="status">Chargement…</p>}
+        {view==='portfolio'&&<>
+          <div className="metrics"><section className="panel"><span>Projets actifs</span><strong>{projects.filter(p=>!p.archived).length}</strong></section><section className="panel"><span>Archivés</span><strong>{projects.filter(p=>p.archived).length}</strong></section></div>
+          <section className="panel"><div className="section-head"><h2>Projets</h2><label className="field"><span className="sr-only">Rechercher un projet</span><input aria-label="Rechercher un projet" placeholder="Rechercher…" value={search} onChange={e=>setSearch(e.target.value)}/></label></div>
+          {projects.length===0?<p className="empty">Aucun projet. Crée le premier, sans connexion Git requise.</p>:projects.filter(p=>p.name.toLowerCase().includes(search.toLowerCase())).map(p=><button className="project-row" key={p.id} onClick={()=>void selectProject(p.id)}><span className="project-icon" aria-hidden="true">◇</span><span><strong>{p.name}</strong><small>{p.archived?'Archivé':'Actif'}</small></span><span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span></button>)}</section>
+        </>}
+        {view==='project'&&workspace&&<>
+          <div className="metrics"><section className="panel"><span>Tâches terminées</span><strong>{done} / {workspace.tasks.length}</strong></section><section className="panel"><span>Bloquées</span><strong>{blocked}</strong></section></div>
+          <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><p className="preserve">{workspace.project.links}</p></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button></section></div>
+          {report&&<section className="panel report"><h2>Compte rendu</h2>{([['Terminé',report.completed],['Bloqué',report.blocked],['À valider',report.needsDecision]] as const).map(([label,rows])=><div key={label}><h3>{label}</h3>{rows.length?rows.map(t=><p key={t.title}>{t.title}{t.proof?' · '+t.proof:''}</p>):<p>Aucun élément.</p>}</div>)}</section>}
+          <button className="text-button" onClick={()=>void toggleArchive()}>{workspace.project.archived?'Désarchiver le projet':'Archiver le projet'}</button>
+        </>}
+        {view==='backlog'&&workspace&&<div className="backlog">
+          {[...workspace.epics].sort((a,b)=>priorities.indexOf(a.priority)-priorities.indexOf(b.priority)).map(ep=>{
+            const tasks=workspace.tasks.filter(t=>t.epicId===ep.id);
+            return <details className="panel epic" key={ep.id} open><summary><strong>{ep.name}</strong><span className="badge">{tasks.filter(t=>t.status==='done').length} / {tasks.length} terminées</span>{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
+              {ep.goal&&<p className="preserve">{ep.goal}</p>}{ep.criteria&&<p className="preserve"><strong>Critères : </strong>{ep.criteria}</p>}
+              <div className="actions"><button className="text-button" onClick={()=>edit({kind:'epic',item:ep})}>Modifier l’epic</button><button className="text-button" onClick={()=>edit({kind:'task',epicId:ep.id})}>Ajouter une tâche</button></div>
+              <div className="task-list">{tasks.map(drawTask)}</div>
+            </details>;
+          })}
+          <section className="panel"><h2>À classer</h2><div className="task-list">{workspace.tasks.filter(t=>!t.epicId).map(drawTask)}</div>{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>
+        </div>}
+        {view==='board'&&workspace&&<>
+          <div className="board-filter"><label className="field">Filtrer par epic<select value={epicFilter} onChange={e=>setEpicFilter(e.target.value)}><option value="all">Tous les epics</option><option value="none">À classer</option>{workspace.epics.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
+          <div className="board">{stages.map(s=><section key={s} className={'column '+s} aria-label={stageLabels[s]}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(drawTask)}</section>)}</div>
+        </>}
+        {view==='memory'&&workspace&&<section className="panel memory">
+          {workspace.memory.length===0?<p className="empty">Aucune note pour ce projet.</p>:workspace.memory.map(m=><article key={m.id}><span className="badge">{kindLabels[m.kind]}</span><h2>{m.title}</h2><p className="preserve">{m.notes}</p>{m.source&&<p className="preserve">Source : {m.source}</p>}<small>{m.author} · {new Date(m.createdAt).toLocaleDateString('fr-FR')}</small></article>)}
+        </section>}
+      </>}
+    </main>
+    {editor&&<Dialog editor={editor} workspace={workspace} close={()=>setEditor(null)} submit={save} error={editError} busy={busy}/>}
+  </div>;
+}
+createRoot(document.getElementById('root')!).render(<App/>);
+
