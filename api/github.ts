@@ -7,6 +7,7 @@ import { AccessGuard } from './projects';
 import { gitEvents, projects, repositories } from './schema';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
+import { GitHubApp } from './github-app';
 
 const uuid=z.uuid();
 const repoName=z.string().trim().min(3).max(140).regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/).refine(v=>!['.','..'].includes(v.split('/')[1]));
@@ -54,7 +55,7 @@ function fromRun(raw:unknown,name:string,kind:'workflow'|'check'):Event|null {
 
 @Injectable()
 export class GitHub {
-  constructor(private readonly storage:Storage,private readonly alerts:Alerts){}
+  constructor(private readonly storage:Storage,private readonly alerts:Alerts,private readonly githubApp:GitHubApp){}
   private async persist(repo:Repo,records:(Event|null)[]){
     const unique=new Map<string,Event>();
     for(const e of records)if(e){
@@ -105,7 +106,7 @@ export class GitHub {
   }
   async sync(id:string,repoId:string){
     const repo=await this.get(id,repoId);
-    const token=process.env.GITHUB_READ_TOKEN;
+    const token=await this.githubApp.tokenFor(repo.name);
     const name=repo.name.split('/').map(encodeURIComponent).join('/');
     const base='https://api.github.com/repos/'+name;
     const headers:Record<string,string>={Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'Atrium'};
@@ -115,7 +116,7 @@ export class GitHub {
         const r=await fetch(base+path,{headers,signal:AbortSignal.timeout(7000),redirect:'error'});
         if(!r.ok)throw new Error('HTTP '+r.status);
         return await r.json() as unknown;
-      }catch(e){throw new BadGatewayException('Lecture GitHub impossible. Vérifie le dépôt, la branche et les droits du jeton.');}
+      }catch(e){throw new BadGatewayException(token?'Lecture GitHub impossible. Vérifie la branche et les droits de lecture.':'Lecture GitHub impossible. Pour un dépôt privé, utilise « Connecter GitHub ».');}
     }
     const meta=obj(await request(''));
     const [commits,pulls,runs] = await Promise.all([

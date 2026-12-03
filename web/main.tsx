@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { priorities, stages, stageLabels, type AlertFeed, type Epic, type GitActivity, type Project, type Repository, type Task, type Workspace } from '../shared/model';
 import './theme.css';
 
+type GithubConnection = {state:'unavailable'|'unregistered'|'uninstalled'|'connected';installUrl?:string;accounts?:{login:string;selection:'all'|'selected'}[]};
 type View = 'portfolio'|'project'|'backlog'|'board'|'memory'|'git'|'alerts';
 type Editor = {kind:'project';item?:Project}|{kind:'epic';item?:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory'};
 const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire', git:'Activité Git', alerts:'Alertes'};
@@ -82,6 +83,8 @@ function Dialog({editor,workspace,close,submit,error,busy}:{editor:Editor;worksp
 }
 
 function App(){
+  const [booting,setBooting]=useState(true),[local,setLocal]=useState(false);
+  const [connection,setConnection]=useState<GithubConnection|null>(null),[connectionError,setConnectionError]=useState(''),[connectionBusy,setConnectionBusy]=useState(false);
   const [key,setKey]=useState(''), [projects,setProjects]=useState<Project[]>([]), [workspace,setWorkspace]=useState<Workspace|null>(null);
   const [view,setView]=useState<View>('portfolio'), [editor,setEditor]=useState<Editor|null>(null);
   const [error,setError]=useState(''),[editError,setEditError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
@@ -91,10 +94,58 @@ function App(){
   const [report,setReport]=useState<{completed:{title:string;proof:string}[];blocked:{title:string;proof:string}[];needsDecision:{title:string;proof:string}[]}|null>(null);
   useEffect(()=>{document.documentElement.dataset.theme=theme; localStorage.setItem('atrium-theme',theme);},[theme]);
   async function api<T>(path:string,method='GET',body?:unknown,credential=key):Promise<T>{
-    const res=await fetch('/api'+path,{method,headers:{Authorization:'Bearer '+credential,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
+    const res=await fetch('/api'+path,{method,headers:{'X-Atrium-Local':'1',...(credential?{Authorization:'Bearer '+credential}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
     const data=await res.json().catch(()=>null);
     if(!res.ok) throw new Error(Array.isArray(data?.message)?data.message.join(' · '):(data?.message??'Service Atrium indisponible.'));
     return data as T;
+  }
+  async function refreshConnection(){
+    setConnectionError('');
+    try{setConnection(await api<GithubConnection>('/github-app'));}catch(e){setConnectionError((e as Error).message);}
+  }
+  useEffect(()=>{
+    async function init(){
+      let isLocal=false;
+      try{
+        const session=await api<{local:boolean}>('/session');
+        isLocal=session.local;
+        if(!isLocal)return;
+        setLocal(true);
+        setProjects(await api<Project[]>('/projects'));
+        await refreshConnection();
+        const marker=new URLSearchParams(location.search).get('github');
+        if(marker==='error')setConnectionError('GitHub n’a pas pu enregistrer l’application. Réessaie depuis Atrium.');
+        if(marker)history.replaceState(null,'',location.pathname);
+      }catch(e){if(isLocal)setError((e as Error).message);}
+      finally{setBooting(false);}
+    }
+    void init();
+  },[]);
+  async function registerGithub(){
+    setConnectionBusy(true);setConnectionError('');
+    try{
+      const data=await api<{action:string;manifest:object}>('/github-app/register','POST');
+      const action=new URL(data.action);
+      if(action.origin!=='https://github.com'||action.pathname!=='/settings/apps/new')throw new Error('Lien de connexion GitHub invalide.');
+      const form=document.createElement('form');form.method='POST';form.action=action.href;
+      const hidden=document.createElement('input');hidden.type='hidden';hidden.name='manifest';hidden.value=JSON.stringify(data.manifest);
+      form.append(hidden);document.body.append(form);form.submit();
+    }catch(e){setConnectionError((e as Error).message);setConnectionBusy(false);}
+  }
+  function githubConnection(){
+    if(!local||connection?.state==='unavailable')return null;
+    return <section className="panel" aria-label="Connexion GitHub">
+      <div className="section-head"><div><h2>Connexion GitHub</h2><p>Accès en lecture seule. Seuls les dépôts que tu relies à un projet sont synchronisés.</p></div>
+        <div className="actions">
+          {connection?.state==='unregistered'&&<button className="primary" type="button" disabled={connectionBusy} onClick={()=>void registerGithub()}>{connectionBusy?'Ouverture de GitHub…':'Connecter GitHub'}</button>}
+          {connection?.state==='uninstalled'&&connection.installUrl&&<a className="primary" href={connection.installUrl}>Autoriser les dépôts</a>}
+          {(connection?.state==='uninstalled'||!connection)&&<button type="button" className="soft" onClick={()=>void refreshConnection()}>Vérifier la connexion</button>}
+        </div>
+      </div>
+      {connection?.state==='uninstalled'&&<p>Sur GitHub, choisis « All repositories » pour autoriser tous tes dépôts.</p>}
+      {connection?.state==='connected'&&<p role="status">GitHub connecté : {connection.accounts?.map(a=>a.login+(a.selection==='all'?' (tous les dépôts)':' (dépôts sélectionnés)')).join(', ')}.</p>}
+      {connectionError&&<p role="alert" className="notice failure">{connectionError}</p>}
+    </section>;
   }
   async function login(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); const value=str(new FormData(e.currentTarget),'key');
@@ -216,7 +267,7 @@ function App(){
       <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{key&&<button className="text-button" onClick={()=>{setKey('');setProjects([]);setWorkspace(null);setView('portfolio');setReport(null);setGit(null);}}>Verrouiller</button>}</div>
     </aside>
     <main className="main">
-      {!key?<section className="panel login">
+      {booting?<p role="status">Chargement…</p>:!key&&!local?<section className="panel login">
         <p className="eyebrow">ESPACE PRIVÉ</p><h1>Tous tes projets au même endroit.</h1><p>Saisis la clé d’accès définie pour cette instance Atrium.</p>
         <form onSubmit={login}><Field name="key" label="Clé d’accès" kind="password" required/><button className="primary" disabled={loading}>{loading?'Connexion…':'Ouvrir Atrium'}</button></form>
         {error&&<p role="alert" className="notice failure">{error}</p>}
@@ -225,6 +276,7 @@ function App(){
         {view==='portfolio'?<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>:view==='project'?<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>:view==='backlog'?<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>:view==='board'?<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>:view==='memory'?<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>:null}</header>
         {error&&<p className="notice failure" role="alert">{error}</p>}{loading&&<p role="status">Chargement…</p>}
         {view==='portfolio'&&<>
+          {githubConnection()}
           <div className="metrics"><section className="panel"><span>Projets actifs</span><strong>{projects.filter(p=>!p.archived).length}</strong></section><section className="panel"><span>Archivés</span><strong>{projects.filter(p=>p.archived).length}</strong></section></div>
           <section className="panel"><div className="section-head"><h2>Projets</h2><label className="field"><span className="sr-only">Rechercher un projet</span><input aria-label="Rechercher un projet" placeholder="Rechercher…" value={search} onChange={e=>setSearch(e.target.value)}/></label></div>
           {projects.length===0?<p className="empty">Aucun projet. Crée le premier, sans connexion Git requise.</p>:projects.filter(p=>p.name.toLowerCase().includes(search.toLowerCase())).map(p=><button className="project-row" key={p.id} onClick={()=>void selectProject(p.id)}><span className="project-icon" aria-hidden="true">◇</span><span><strong>{p.name}</strong><small>{p.archived?'Archivé':'Actif'}</small></span><span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span></button>)}</section>
@@ -251,6 +303,7 @@ function App(){
           <div className="board">{stages.map(s=><section key={s} className={'column '+s} aria-label={stageLabels[s]}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(drawTask)}</section>)}</div>
         </>}
         {view==='git'&&workspace&&<>
+          {githubConnection()}
           <section className="panel" aria-labelledby="github-links"><h2 id="github-links">Dépôts GitHub</h2>
             <p>Cette intégration est facultative. Elle ne modifie ni les dépôts ni les branches.</p>
             <form className="actions repo-form" onSubmit={linkGit}>

@@ -48,3 +48,9 @@ docker compose -f compose.yaml -f compose.app.yaml up -d --build --wait
 ~~~
 
 L’interface et l’API sont disponibles au même endroit sur http://127.0.0.1:3000. Le conteneur applique les migrations au démarrage et le volume PostgreSQL reste en place au redémarrage. Cette composition est prévue pour un pilote local : ne pas publier le port directement sur Internet ni réutiliser ses identifiants PostgreSQL en production. Une mise en ligne nécessite un hôte approuvé, TLS et une politique d’accès adaptée.
+
+### Pilote sans clé et connexion GitHub
+
+Ajouter `-f compose.local.yaml` à la commande Compose ci-dessus pour activer le mode de développement intégré sans clé sur `127.0.0.1` seulement. Ne pas publier ce mode ni le placer derrière un proxy. Les jetons des assistants demeurent séparés.
+
+Dans le portefeuille ou l’onglet Activité Git, cliquer sur **Connecter GitHub**, valider la création de l’application privée sur GitHub puis revenir dans Atrium. Cliquer sur **Autoriser les dépôts** et choisir **All repositories** pour permettre la lecture de tous les dépôts du compte choisi. Aucun dépôt n’est importé avant d’être relié et synchronisé. L’accès se limite à Contents, Pull requests et Actions en lecture seule. Le serveur stocke la clé de l’application dans un volume privé, sans afficher ni demander de jeton personnel. Les notifications GitHub entrantes ne sont pas activées par ce pilote local.

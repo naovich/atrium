@@ -4,6 +4,7 @@
   "description": "",
   "scripts": {
     "test": "playwright test",
+    "test:unit": "node --test test-unit/*.test.cjs",
     "dev:web": "vite",
     "dev:api": "npm run build:api && npm run start:api",
     "start:api": "node dist/api/api/main.js",

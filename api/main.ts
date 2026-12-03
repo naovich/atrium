@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import 'dotenv/config';
-import { Controller, Get, Module } from '@nestjs/common';
+import { Controller, Get, Module, Req } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { resolve } from 'node:path';
@@ -9,12 +9,18 @@ import { AtriumController, AccessGuard } from './projects';
 import { Storage } from './storage';
 import { GitHub, GitHubController, WebhookController } from './github';
 import { Alerts } from './alerts';
+import { GitHubApp, GitHubAppController } from './github-app';
+import { localBrowser, type LocalHeaders } from './local';
 import { AlertsController } from './alerts.controller';
 
 @Controller('health')
 class HealthController { @Get() ready(){return {status:'ok'};} }
 
-@Module({ controllers:[HealthController,AtriumController,GitHubController,WebhookController,AlertsController], providers:[Storage,AccessGuard,GitHub,Alerts] })
+@Controller('session')
+class SessionController {
+  @Get() mode(@Req() req:{headers:LocalHeaders}){return {local:localBrowser(req.headers)};}
+}
+@Module({ controllers:[HealthController,SessionController,AtriumController,GitHubController,GitHubAppController,WebhookController,AlertsController], providers:[Storage,AccessGuard,GitHub,GitHubApp,Alerts] })
 class AtriumModule {}
 
 async function start() {

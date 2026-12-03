@@ -12,6 +12,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/drizzle ./drizzle
+RUN install -d -m 0700 -o node -g node /var/lib/atrium
 USER node
 EXPOSE 3000
 CMD ["node", "dist/api/api/main.js"]

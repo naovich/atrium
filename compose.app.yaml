@@ -3,7 +3,7 @@ services:
     build: .
     environment:
       DATABASE_URL: postgres://atrium:atrium-dev@db:5432/atrium
-      ATRIUM_ACCESS_KEY: ${ATRIUM_ACCESS_KEY:?Define ATRIUM_ACCESS_KEY in your .env file}
+      ATRIUM_ACCESS_KEY: ${ATRIUM_ACCESS_KEY:-}
       ATRIUM_AGENT_CREDENTIALS: ${ATRIUM_AGENT_CREDENTIALS:-[]}
       GITHUB_READ_TOKEN: ${GITHUB_READ_TOKEN:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}

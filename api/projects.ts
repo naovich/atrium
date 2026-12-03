@@ -6,6 +6,7 @@ import { priorities, stages } from '../shared/model';
 import { epics, projectMemory, projects, reviews, tasks } from './schema';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
+import { localBrowser, localOrigin, type LocalHeaders } from './local';
 
 const uuid = z.uuid();
 const title = z.string().trim().min(1).max(160);
@@ -31,21 +32,25 @@ const credentials = z.array(z.strictObject({
   projectIds:z.array(uuid).min(1), role:z.enum(['reader','editor']),
 })).max(100);
 type Actor = {kind:'owner'} | {kind:'assistant';name:string;projectIds:string[];role:'reader'|'editor'};
-type AtriumRequest = {headers:{authorization?:string};params:{projectId?:string};method:string;path:string;actor:Actor};
+type AtriumRequest = {headers:LocalHeaders;params:{projectId?:string};method:string;path:string;actor:Actor};
 
 @Injectable()
 export class AccessGuard implements CanActivate {
   private readonly key = Buffer.from(process.env.ATRIUM_ACCESS_KEY ?? '');
   private readonly agents = credentials.parse(JSON.parse(process.env.ATRIUM_AGENT_CREDENTIALS ?? '[]'));
   constructor() {
-    if (this.key.length < 24) throw new Error('ATRIUM_ACCESS_KEY must contain at least 24 characters');
+    if (!localOrigin() && this.key.length < 24) throw new Error('ATRIUM_ACCESS_KEY must contain at least 24 characters');
     if (new Set(this.agents.map(agent=>agent.sha256)).size!==this.agents.length) throw new Error('Duplicate assistant credential');
   }
   canActivate(ctx:ExecutionContext) {
     const req = ctx.switchToHttp().getRequest<AtriumRequest>();
     const header = req.headers.authorization;
+    if(!header&&localBrowser(req.headers)){
+      req.actor={kind:'owner'};
+      return true;
+    }
     const token = Buffer.from(typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : '');
-    if (token.length===this.key.length && timingSafeEqual(token,this.key)) {
+    if (this.key.length>=24 && token.length===this.key.length && timingSafeEqual(token,this.key)) {
       req.actor={kind:'owner'};
       return true;
     }
