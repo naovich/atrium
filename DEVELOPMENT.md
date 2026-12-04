@@ -119,3 +119,14 @@ Si le serveur est arrêté, le rapport est produit au redémarrage, sans dupliqu
 les rapports manqués. Les projets archivés ne figurent pas dans les rapports futurs.
 Le propriétaire peut arrêter une programmation ; le dernier résultat reste lisible.
 Aucune notification externe ni livraison de rapport hors de l’application n’est activée.
+
+### Issues et preuves de livraison
+
+- Une nouvelle GitHub App demande la permission `Issues: read`, en plus des permissions de lecture existantes. Pour une installation créée sans cette permission, la synchronisation principale continue. Si nécessaire, un propriétaire peut activer **Issues / Read-only** dans les paramètres de l’application GitHub et accepter les nouvelles permissions de l’installation ; Atrium ne modifie aucun droit à distance. Ajouter l’événement `issues` au webhook *seulement* si un webhook HTTPS est déjà autorisé.
+- La synchronisation lit les dernières issues (jusqu’à vingt entrées GitHub, pull requests exclues), conserve leur état et ne les transforme pas en tickets Atrium. L’absence de permission de lecture est signalée à part.
+- Les liens de commits, PR, Actions et checks insérés dans **Preuve de validation** d’un ticket sont rattachés aux activités synchronisées. Le code exact du ticket dans le titre d’un commit ou d’une PR suffit aussi à les rattacher. Pour un lien HTTPS externe, utiliser `Test : https://…` ou `Aperçu : https://…`. Ces liens ne sont pas ouverts automatiquement.
+- Dans **Activité Git → Preuves Git et livraison**, un état Git non observé reste non vérifié. Un commit observé sur la branche suivie, une PR fermée sans fusion et une CI en échec sont trois faits indépendants ; aucun ne marque automatiquement le ticket livré.
+
+### Tester sur un vrai PostgreSQL
+
+Le job CI **postgres-integration** lance exactement la même suite Playwright avec un PostgreSQL 17 jetable. Pour le reproduire, définir `ATRIUM_TEST_POSTGRES_URL` vers une **base dédiée vierge** avant `npm test` : les migrations et les données de test s’appliquent à cette base. Sans cette variable, l’exécution utilise PGlite. Pour éviter des conflits locaux, définir `ATRIUM_TEST_API_PORT` et `ATRIUM_TEST_WEB_PORT`.

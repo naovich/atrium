@@ -5,6 +5,8 @@ import { taskCaption } from '../shared/task-code';
 import { projectPath, readRoute, type View } from '../shared/navigation';
 import type { ProjectReport } from '../shared/report';
 import { MemoryHistory, PortfolioReport, ReportDetails } from './project-report';
+
+import { GitDeliveryReport } from './git-delivery-report';
 import './theme.css';
 import { ScheduledReportsPanel, TargetedWatchPanel } from './watch-panels';
 
@@ -655,6 +657,7 @@ function App(){
               </form>}
             </div>)}
           </section>
+          <GitDeliveryReport report={git?.delivery??[]}/>
           <section className="panel" aria-labelledby="github-timeline"><h2 id="github-timeline">Chronologie GitHub</h2>
             {!git?.events.length&&<p className="empty">Aucun événement importé.</p>}
             {git?.events.map(event=>{

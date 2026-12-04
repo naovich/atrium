@@ -4,10 +4,12 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { AccessGuard } from './projects';
-import { gitEvents, projects, repositories } from './schema';
+import { gitEvents, projects, repositories, tasks } from './schema';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
 import { GitHubApp } from './github-app';
+import { gitProofReport } from '../shared/git-proof';
+import type { GitEvent } from '../shared/model';
 
 const uuid=z.uuid();
 const repoName=z.string().trim().min(3).max(140).regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/).refine(v=>!['.','..'].includes(v.split('/')[1]));
@@ -89,7 +91,9 @@ export class GitHub {
     const db=await this.storage.db;
     const rows=await db.select().from(repositories).where(eq(repositories.projectId,id)).orderBy(repositories.name);
     const events=rows.length?await db.select().from(gitEvents).where(inArray(gitEvents.repoId,rows.map(r=>r.id))).orderBy(desc(gitEvents.occurredAt),desc(gitEvents.id)).limit(100):[];
-    return {repositories:rows,events};
+    const tickets=await db.select({id:tasks.id,code:tasks.code,name:tasks.name,evidence:tasks.evidence}).from(tasks).where(eq(tasks.projectId,id));
+    const activity=events.map(event=>({...event,occurredAt:event.occurredAt.toISOString()})) as GitEvent[];
+    return {repositories:rows,events:activity,delivery:gitProofReport(tickets,rows,activity)};
   }
   async attach(id:string,body:unknown){
     await this.ensureProject(id);

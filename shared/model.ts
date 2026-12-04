@@ -22,7 +22,7 @@ export interface Workspace { project:Project; parent:ProjectRef|null; children:P
 
 export interface Repository { id:string; projectId:string; name:string; branch:string; private:boolean; lastSyncAt:string|null }
 export interface GitEvent { id:string; repoId:string; kind:'commit'|'pull_request'|'ci'|'issue'; title:string; link:string; status:string; ref:string|null; occurredAt:string }
-export interface GitActivity { repositories:Repository[]; events:GitEvent[] }
+export interface GitActivity { repositories:Repository[]; events:GitEvent[]; delivery:import('./git-proof').GitTicketReport[] }
 export interface WatchSettings { taskBlocked:boolean; decisionNeeded:boolean; ciFailure:boolean }
 export interface Alert { id:string; kind:string; title:string; read:boolean; createdAt:string }
 export interface AlertFeed { settings:WatchSettings; alerts:Alert[] }
