@@ -145,3 +145,26 @@ test('delivery evidence disambiguates two providers sharing a path and rejects m
     {link:ghUrl,provider:'github',status:'closed'},
   ]);
 });
+
+test('a GitLab auxiliary timeout preserves commits and merge requests without retrying', async () => {
+  const mock=fakeGitLab();
+  let timeouts=0;
+  const adapter=gitLabEvidence(undefined,async (input,options)=>{
+    if(new URL(input).pathname.endsWith('/pipelines')){
+      timeouts++;
+      assert(options.signal instanceof AbortSignal);
+      throw new DOMException('Timed out in fixture','TimeoutError');
+    }
+    return mock.fetch(input,options);
+  });
+  const result=await adapter.read({name,branch});
+  assert.equal(timeouts,1);
+  assert.deepEqual(result.unavailable,['pipelines']);
+  assert.deepEqual(result.events.map(event=>event.kind),['commit','pull_request','pull_request']);
+
+  const essential=gitLabEvidence(undefined,async (input,options)=>{
+    if(new URL(input).pathname.endsWith('/repository/commits'))throw new DOMException('Timed out in fixture','TimeoutError');
+    return mock.fetch(input,options);
+  });
+  await assert.rejects(essential.read({name,branch}),error=>error.getStatus()===502);
+});

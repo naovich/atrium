@@ -137,7 +137,8 @@ Dans **Activité Git**, sélectionner **GitLab** et renseigner le chemin du proj
 tel que `groupe/sous-groupe/projet`, puis sa branche de référence. Lier le dépôt
 ne lance aucun appel externe ; **Synchroniser** lit les dix derniers commits de
 la branche, dix merge requests et dix pipelines récents du projet. Les
-merge requests et pipelines non accessibles sont signalés dans l’interface ;
+merge requests et pipelines non accessibles ou temporairement indisponibles
+sont signalés dans l’interface ;
 ne pas confondre un résultat partiel et un projet sans activité.
 
 Les données publiques peuvent être lues sans jeton. Pour un projet privé,

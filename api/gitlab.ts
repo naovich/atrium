@@ -70,10 +70,16 @@ export function gitLabEvidence(token?:string,fetcher:typeof fetch=fetch):Evidenc
     async function request(path:string,params:Record<string,string>={},optional=false){
       const url=new URL(api+path);
       for(const [key,value] of Object.entries(params))url.searchParams.set(key,value);
-      const response=await fetcher(url,{method:'GET',headers,signal:AbortSignal.timeout(7000),redirect:'error'});
-      if(optional&&[401,403,404].includes(response.status))return inaccessible;
-      if(!response.ok)throw new Error('HTTP '+response.status);
-      return await response.json() as unknown;
+      try{
+        const response=await fetcher(url,{method:'GET',headers,signal:AbortSignal.timeout(7000),redirect:'error'});
+        if(!response.ok)throw new Error('HTTP '+response.status);
+        return await response.json() as unknown;
+      }catch(error){
+        // MR and CI endpoints may be disabled, rate limited or intermittent even
+        // when repository/commit reads work. Do not lose valid observations.
+        if(optional)return inaccessible;
+        throw error;
+      }
     }
     try{
       const meta=projectMeta.parse(await request(''));

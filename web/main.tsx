@@ -436,7 +436,7 @@ function App(){
     try{
       const data=await api<{imported?:number;issueStatus?:'disabled'|'unavailable'|'synced';unavailable?:string[]}>('/projects/'+projectId+'/github/'+repo.id+(action==='sync'?'/sync':''),action==='sync'?'POST':'DELETE');
       const unavailable=data.unavailable?.map(feature=>feature==='pipelines'?'pipelines':'merge requests')??[];
-      const details=unavailable.length?' GitLab : accès indisponible pour '+unavailable.join(', ')+'.'
+      const details=unavailable.length?' Synchronisation GitLab partielle : '+unavailable.join(', ')+' indisponibles.'
         : data.issueStatus==='unavailable'?' Issues non synchronisées : vérifie la permission Issues en lecture sur GitHub.'
         : data.issueStatus==='disabled'?' Issues désactivées sur ce dépôt.':' La timeline est à jour.';
       setGitNotice(action==='sync'?((data.imported??0)+' événements lus.'+details):'Dépôt délié.');await loadGit(projectId);
