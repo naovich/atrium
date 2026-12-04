@@ -59,13 +59,15 @@ test('GitHub App registers its private key locally and requests read-only repo-s
     const flow = await app.begin();
     assert.equal(flow.manifest.public, false);
     assert.deepEqual(flow.manifest.hook_attributes, { url: 'https://github.com/', active: false });
-    assert.deepEqual(flow.manifest.default_permissions, installation.permissions);
+    assert.deepEqual(flow.manifest.default_permissions, { ...installation.permissions, issues: 'read' });
     assert.match(flow.action, /^https:\/\/github\.com\/settings\/apps\/new\?state=[a-f0-9]{64}$/);
     await app.register('test-placeholder');
     assert.equal((await stat(join(temp, 'github-app.json'))).mode & 0o777, 0o600);
     const status = await app.status();
     assert.deepEqual(status.accounts, [{ login: 'example', selection: 'all' }]);
     assert.ok(!JSON.stringify(status).includes('PRIVATE KEY'));
+    assert.equal(await app.tokenFor('example/shenron'), 'test-ephemeral-token');
+    installation.permissions.issues = 'read';
     assert.equal(await app.tokenFor('example/shenron'), 'test-ephemeral-token');
     await assert.rejects(() => app.tokenFor('other/not-installed'));
   } finally {

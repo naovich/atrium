@@ -7,8 +7,9 @@ import { localBrowser, localHost, localOrigin, type LocalHeaders } from './local
 import { AccessGuard } from './projects';
 
 const credentials=z.object({id:z.number().int().positive(),slug:z.string().regex(/^[a-z0-9][a-z0-9-]*$/),pem:z.string().min(1)});
-const installation=z.object({id:z.number().int().positive(),repository_selection:z.enum(['all','selected']),suspended_at:z.string().nullable().optional(),account:z.object({login:z.string()}),permissions:z.object({contents:z.literal('read'),pull_requests:z.literal('read'),actions:z.literal('read')})});
+const installation=z.object({id:z.number().int().positive(),repository_selection:z.enum(['all','selected']),suspended_at:z.string().nullable().optional(),account:z.object({login:z.string()}),permissions:z.object({contents:z.literal('read'),pull_requests:z.literal('read'),actions:z.literal('read'),issues:z.enum(['read','write']).optional()})});
 const perms={contents:'read',pull_requests:'read',actions:'read'} as const;
+const newAppPerms={...perms,issues:'read'} as const;
 type Credentials=z.infer<typeof credentials>;
 type ResponseHandle={setHeader:(key:string,value:string)=>void;redirect:(status:number,path:string)=>void};
 const cookie='atrium_gh_registration';
@@ -38,8 +39,8 @@ export const githubManifest=(origin:string)=>({
   name:'Atrium Pilot '+randomBytes(3).toString('hex'),url:origin,redirect_url:origin+path,setup_url:origin+'/?github=installed',
   // GitHub validates reachability even for a disabled webhook. Use GitHub's own public URL
   // as a placeholder, never open a tunnel or enable webhook delivery for this local pilot.
-  public:false,hook_attributes:{url:'https://github.com/',active:false},default_permissions:perms,default_events:[],request_oauth_on_install:false,
-  description:'Synchronisation en lecture seule des commits, pull requests et vérifications CI.'
+  public:false,hook_attributes:{url:'https://github.com/',active:false},default_permissions:newAppPerms,default_events:[],request_oauth_on_install:false,
+  description:'Synchronisation en lecture seule des commits, pull requests, issues et vérifications CI.'
 });
 @Injectable()
 export class GitHubApp{
@@ -88,7 +89,7 @@ export class GitHubApp{
       const inst=installation.parse(await gh('/repos/'+repo.join('/')+'/installation',token));
       if(inst.suspended_at)throw new Error('Installation suspendue');
       return z.object({token:z.string().min(1)}).parse(await gh('/app/installations/'+inst.id+'/access_tokens',token,{
-        repositories:[repo[1]],permissions:perms
+        repositories:[repo[1]],permissions:inst.permissions.issues?newAppPerms:perms
       })).token;
     }catch{throw new BadGatewayException('Ce dépôt n’est pas accessible à Atrium. Vérifie l’installation GitHub et ses droits de lecture.');}
   }

@@ -431,8 +431,8 @@ function App(){
     const projectId=workspace.project.id;
     setGitBusy(true);setGitError('');setGitNotice('');
     try{
-      const data=await api<{imported?:number}>('/projects/'+projectId+'/github/'+repo.id+(action==='sync'?'/sync':''),action==='sync'?'POST':'DELETE');
-      setGitNotice(action==='sync'?((data.imported??0)+' événements lus. La timeline est à jour.'):'Dépôt délié.');await loadGit(projectId);
+      const data=await api<{imported?:number;issueStatus?:'disabled'|'unavailable'|'synced'}>('/projects/'+projectId+'/github/'+repo.id+(action==='sync'?'/sync':''),action==='sync'?'POST':'DELETE');
+      setGitNotice(action==='sync'?((data.imported??0)+' événements lus.'+(data.issueStatus==='unavailable'?' Issues non synchronisées : vérifie la permission Issues en lecture sur GitHub.':data.issueStatus==='disabled'?' Issues désactivées sur ce dépôt.':' La timeline est à jour.')):'Dépôt délié.');await loadGit(projectId);
     }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
   }
   async function moveGit(e:FormEvent<HTMLFormElement>,repo:Repository){
@@ -662,7 +662,7 @@ function App(){
               const states: Record<string,string>={pushed:'Commit poussé',open:'PR ouverte',draft:'PR en brouillon',closed:'Fermée sans fusion',merged:'Fusionnée',success:'Réussie',failure:'En échec',completed:'Terminée',queued:'En attente',in_progress:'En cours',cancelled:'Annulée',action_required:'Action requise'};
               return <article className="repo-row" key={event.id}>
                 <div><a className="text-button" href={event.link} target="_blank" rel="noreferrer">{event.title}</a><p>{repo?.name} · {new Date(event.occurredAt).toLocaleString('fr-FR')}{event.ref?' · '+event.ref:''}</p></div>
-                <span className={'badge '+(event.status==='success'||event.status==='merged'?'success':event.status==='failure'||event.status==='closed'?'warning':'')}>{states[event.status]??event.status}</span>
+                <span className={'badge '+(event.status==='success'||event.status==='merged'?'success':event.status==='failure'||event.status==='closed'?'warning':'')}>{event.kind==='issue'?(event.status==='closed'?'Issue fermée':'Issue ouverte'):(states[event.status]??event.status)}</span>
               </article>;
             })}
           </section>

@@ -46,6 +46,13 @@ function fromPull(raw:unknown,name:string,action=''):Event|null {
   return {sourceKey:'pull:'+number,kind:'pull_request',title:'#'+number+' '+label(p.title,'Pull request'),
     link:href(name)+'/pull/'+number,status,ref:str(obj(p.base).ref)||null,occurredAt:when};
 }
+function fromIssue(raw:unknown,name:string):Event|null {
+  const i=obj(raw),number=positive(i.number),when=date(i.updated_at??i.created_at);
+  // GitHub's issues API also returns pull requests; avoid duplicating them.
+  if(i.pull_request||!number||!when||!['open','closed'].includes(str(i.state)))return null;
+  return {sourceKey:'issue:'+number,kind:'issue',title:'#'+number+' '+label(i.title,'Issue'),
+    link:href(name)+'/issues/'+number,status:i.state==='closed'?'closed':'open',ref:null,occurredAt:when};
+}
 function fromRun(raw:unknown,name:string,kind:'workflow'|'check'):Event|null {
   const r=obj(raw),number=positive(r.id),when=date(r.updated_at??r.completed_at??r.started_at??r.created_at);
   if(!number||!when)return null;
@@ -125,26 +132,30 @@ export class GitHub {
     const base='https://api.github.com/repos/'+name;
     const headers:Record<string,string>={Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'Atrium'};
     if(token)headers.Authorization='Bearer '+token;
-    async function request(path:string){
+    async function request(path:string,optional=false){
       try{
         const r=await fetch(base+path,{headers,signal:AbortSignal.timeout(7000),redirect:'error'});
+        if(optional&&[403,404,410].includes(r.status))return null;
         if(!r.ok)throw new Error('HTTP '+r.status);
         return await r.json() as unknown;
       }catch(e){throw new BadGatewayException(token?'Lecture GitHub impossible. Vérifie la branche et les droits de lecture.':'Lecture GitHub impossible. Pour un dépôt privé, utilise « Connecter GitHub ».');}
     }
     const meta=obj(await request(''));
-    const [commits,pulls,runs] = await Promise.all([
+    const [commits,pulls,runs,issues] = await Promise.all([
       request('/commits?per_page=10&sha='+encodeURIComponent(repo.branch)),
       request('/pulls?per_page=10&state=all&sort=updated'),
       request('/actions/runs?per_page=10'),
+      meta.has_issues===false?Promise.resolve(null):request('/issues?per_page=20&state=all&sort=updated',true),
     ]);
     const imported=await this.persist(repo,[
       ...array(commits).map(x=>fromCommit(x,repo.name,repo.branch)),
+      ...array(issues).map(x=>fromIssue(x,repo.name)),
       ...array(pulls).map(x=>fromPull(x,repo.name)),
       ...array(obj(runs).workflow_runs).map(x=>fromRun(x,repo.name,'workflow')),
     ]);
     await (await this.storage.db).update(repositories).set({private:meta.private!==false,lastSyncAt:new Date()}).where(eq(repositories.id,repo.id));
-    return {imported};
+    const issueStatus=meta.has_issues===false?'disabled':issues===null?'unavailable':'synced';
+    return {imported,issueStatus};
   }
   private async saveRun(sub:Repo,run:Event|null){
     const count=await this.persist(sub,[run]);
@@ -173,6 +184,8 @@ export class GitHub {
         processed+=await this.persist(sub,array(payload.commits).slice(0,250).map(c=>fromCommit(c,name,sub.branch)));
       } else if(event==='pull_request'){
         processed+=await this.persist(sub,[fromPull(payload.pull_request,name,str(payload.action))]);
+      } else if(event==='issues'){
+        processed+=await this.persist(sub,[fromIssue(payload.issue,name)]);
       } else if(event==='workflow_run'){
         processed+=await this.saveRun(sub,fromRun(payload.workflow_run,name,'workflow'));
       } else if(event==='check_run'){
