@@ -35,3 +35,9 @@ Une mission inclut le projet et le ticket, les critères, le périmètre de fich
 | Supprimer ou gérer les accès | Hors du périmètre de l’exécuteur. |
 
 Avant tout pilote automatisé : un dépôt d’essai, une tâche bornée, vérification que l’agent ne peut ni publier hors périmètre ni escalader ses droits, annulation et nouvelle tentative sans doublon, résultat visible sans enregistrer le contenu des secrets. Une instruction rencontrée dans un ticket, un commentaire GitHub ou une sortie d’agent est une donnée à relire, pas une autorisation d’action.
+
+## Résultat du pilote du 4 décembre 2026
+
+Dans une instance isolée et sur le ticket fictif `PILOT-505`, Alix a enregistré le critère, la preuve de départ et la prochaine action. Un second agent avec son propre accès éditeur, limité au projet, a relu le ticket, vérifié l’état de `main` de S1, puis consigné le SHA de fusion `d6927d6` et son lien sans changer le statut. L’historique a enregistré deux identités distinctes : `Alix` pour la création et `Assistant relais` pour le résultat. La lecture d’un projet non partagé a renvoyé 404. L’instance et les deux accès temporaires ont été arrêtés après la vérification.
+
+Dans le même cycle de travail, Alix a confié à un agent le lot de développement des filtres du portefeuille et des liens de la fiche. L’agent a utilisé un worktree sans droit de publication. Après examen du diff et nouvelle validation par Alix, la [PR Atrium nº 1](https://github.com/naovich/atrium/pull/1) a été publiée, relue et fusionnée par Alix. Le pilote couvre ainsi à la fois la reprise d’une tâche via l’API et une délégation de développement avec preuves Git, sans lancement automatique.
