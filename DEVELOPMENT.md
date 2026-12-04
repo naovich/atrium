@@ -1,0 +1,60 @@
+# Développer Atrium localement
+
+Cette première tranche inclut projets avec ou sans liens manuels, epics, backlog, tableau, critères de fin, revue humaine facultative historisée, mémoire et compte rendu. L’interface et l’API partagent un stockage PostgreSQL. Un serveur MCP local expose les opérations de suivi avec des droits par projet. L’intégration GitHub en lecture seule et les alertes dans Atrium sont disponibles. La connexion de l’Alix de ce chat, les notifications externes et l’authentification multi-utilisateur restent à valider ou à implémenter.
+
+## Démarrage
+
+1. Installer Node.js 22.12+ (ou 24), npm et Docker Compose.
+2. Exécuter npm ci, puis copier .env.example en .env. Remplir ATRIUM_ACCESS_KEY avec un secret aléatoire de 24 caractères ou plus, par exemple généré avec openssl rand -hex 32.
+3. Démarrer la base avec docker compose up -d --wait, puis appliquer les migrations avec npm run db:migrate.
+4. Exécuter npm run dev:api et npm run dev:web dans deux terminaux. Ouvrir http://127.0.0.1:5173 et saisir la clé. La clé reste en mémoire dans l’onglet, jamais dans le stockage local du navigateur.
+
+Le serveur écoute sur localhost. La clé propriétaire est un garde-fou de développement, pas un système multi-utilisateur : ne pas exposer cette instance telle quelle sur Internet. La base Compose n’écoute que sur localhost ; ses identifiants sont destinés au développement.
+
+## Vérifications
+
+- npm run typecheck : API, front et tests.
+- npm run build : compilation NestJS et build Vite.
+- npx playwright install chromium : navigateur pour les tests locaux ; ou CHROMIUM_PATH pour un Chromium déjà installé.
+- npm test : lance l’API et Vite sur localhost avec PostgreSQL embarqué éphémère (PGlite), applique les mêmes migrations et vérifie le parcours web, les contraintes de l’API et un passage de relais MCP sans utiliser de données existantes.
+
+Modifier web/theme.css pour ajuster les rôles visuels. Les composants consomment les couleurs sémantiques Tailwind ; le mode clair montre une seconde palette sans dupliquer les composants.
+
+
+## Connecter un client MCP local
+
+1. Créer le projet à partager et noter son identifiant (dans la réponse de l’API propriétaire).
+2. Générer un secret aléatoire distinct de la clé propriétaire et calculer son empreinte SHA-256. Ajouter dans .env une variable ATRIUM_AGENT_CREDENTIALS contenant un tableau JSON : un objet par assistant, avec name, role (reader ou editor), projectIds (liste d’UUID autorisés) et sha256 (l’empreinte hexadécimale, pas le secret).
+3. Recompiler et redémarrer l’API. Configurer le client pour démarrer la commande node avec le chemin absolu de dist/api/mcp/main.js, et définir dans son environnement ATRIUM_MCP_TOKEN (le secret de cet assistant) et ATRIUM_API_ORIGIN (par défaut http://127.0.0.1:3000). Ne jamais mettre ces secrets dans Git ou dans le front.
+4. Appeler list_projects, puis read_project ou project_report. Un assistant editor peut créer/modifier un epic ou une tâche et consigner un résultat. Le nom d’auteur de ses entrées mémoire est attribué côté serveur. Un assistant reader ne peut rien modifier. Les deux ne voient que les projets autorisés et ne peuvent pas ajouter une revue humaine.
+
+Ce transport MCP est local (stdio). Il ne signifie pas que ce chat est déjà connecté à Atrium. Le pilote réel demandera une instance accessible et une connexion autorisée ; l’application locale n’est pas à publier telle quelle.
+
+## Relier GitHub (facultatif)
+
+1. Dans la fiche d’un projet, ouvrir Activité Git et relier un dépôt (propriétaire/nom) et une branche de référence.
+2. Cliquer sur Synchroniser pour charger jusqu’à dix commits de la branche, dix PR récentes et dix exécutions Actions. Pour un dépôt privé, configurer au serveur GITHUB_READ_TOKEN avec un accès en lecture aux contenus, aux pull requests et aux actions du dépôt. Ne pas mettre ce jeton dans le front ni dans Git.
+3. Pour la mise à jour automatique, configurer un webhook JSON GitHub pointant vers /api/webhooks/github sur une instance HTTPS autorisée. Configurer le même secret aléatoire côté serveur (GITHUB_WEBHOOK_SECRET) et côté GitHub. Événements : push, pull_request, workflow_run et, si nécessaire, check_run. Une API lancée uniquement sur localhost ne reçoit pas les notifications de GitHub.
+4. Dans Alertes, activer les événements à suivre. Les nouveaux blocages, décisions attendues et échecs CI reçus sont enregistrés dans l’application. Les alertes ne sont pas envoyées par e-mail ou dans ChatGPT. L’import manuel historique n’envoie pas d’alertes. Désactiver le suivi à tout moment en décochant ses options.
+
+Références : [événements GitHub](https://docs.github.com/en/webhooks/webhook-events-and-payloads) et [validation des signatures](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries).
+
+## Pilote privé avec Docker Compose
+
+Depuis un clone, préparer .env comme ci-dessus, puis lancer :
+
+~~~sh
+docker compose -f compose.yaml -f compose.app.yaml up -d --build --wait
+~~~
+
+L’interface et l’API sont disponibles au même endroit sur http://127.0.0.1:3000. Le conteneur applique les migrations au démarrage et le volume PostgreSQL reste en place au redémarrage. Cette composition est prévue pour un pilote local : ne pas publier le port directement sur Internet ni réutiliser ses identifiants PostgreSQL en production. Une mise en ligne nécessite un hôte approuvé, TLS et une politique d’accès adaptée.
+
+### Pilote sans clé et connexion GitHub
+
+Ajouter `-f compose.local.yaml` à la commande Compose ci-dessus pour activer le mode de développement intégré sans clé sur `127.0.0.1` seulement. Ne pas publier ce mode ni le placer derrière un proxy. Les jetons des assistants demeurent séparés.
+
+Dans le portefeuille ou l’onglet Activité Git, cliquer sur **Connecter GitHub**, valider la création de l’application privée sur GitHub puis revenir dans Atrium. Cliquer sur **Autoriser les dépôts** et choisir **All repositories** pour permettre la lecture de tous les dépôts du compte choisi. Aucun dépôt n’est importé avant d’être relié et synchronisé. L’accès se limite à Contents, Pull requests et Actions en lecture seule. Le serveur stocke la clé de l’application dans un volume privé, sans afficher ni demander de jeton personnel. Les notifications GitHub entrantes ne sont pas activées par ce pilote local.
+
+### Historique des tickets
+
+Les créations, modifications, transitions et revues sont journalisées par le serveur. Le changement et sa trace sont écrits ensemble. En pilote local, `ATRIUM_LOCAL_OWNER_NAME` donne un nom d’affichage aux actions locales, sans constituer une authentification personnelle. En mode protégé, une clé propriétaire est indiquée comme telle ; les assistants sont identifiés par leurs identifiants autorisés. Le journal est disponible en lecture via `GET /api/projects/:projectId/tasks/:taskId/history?page=0` ou l’outil MCP `read_task_history`. Les anciens événements ne sont pas reconstitués.

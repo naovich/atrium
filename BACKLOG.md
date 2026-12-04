@@ -40,6 +40,8 @@
 - [ ] **ATR-202** Afficher les projets, leurs prochaines actions, les blocages et les décisions attendues. Permettre de rechercher et de filtrer par état.
 - [ ] **ATR-203** Construire la fiche projet : description en tête, prochaine action, liens, accès au backlog, aux tâches, à l’activité et à la mémoire.
 - [ ] **ATR-204** Permettre de relier ou délier plusieurs dépôts, sans effacer les tâches, décisions ni preuves déjà liées.
+- [ ] **ATR-205** Donner à un sous-projet un seul parent et son propre backlog. Les autres projets le référencent comme dépendance, sans dupliquer les tâches ni hériter des droits.
+- [ ] **ATR-206** Déplacer un lien GitHub vers un sous-projet sans perdre son historique. Valider le parcours sur Knowledge et S1.
 
 **Terminé quand :** un projet non technique fonctionne de bout en bout sans connexion GitHub ; un projet existant peut ensuite recevoir un dépôt sans perdre son historique.
 
