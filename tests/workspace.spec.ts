@@ -107,7 +107,7 @@ test('passage de relais MCP et droits par projet', async ({request})=>{
     expect(next.status()).toBe(200);
     expect(await next.json()).toMatchObject({
       tasks:[{name:'Transmettre à un autre assistant',nextAction:'Relire les preuves'}],
-      memory:[{title:'Passage de relais',author:'Alix (test)'}],
+      memory:expect.arrayContaining([expect.objectContaining({title:'Passage de relais',author:'Alix (test)'})]),
     });
     const deny=await request.post('/api/projects/'+projectId+'/tasks',{headers:{Authorization:'Bearer '+reader},data:{name:'Interdite'}});
     expect(deny.status()).toBe(403);

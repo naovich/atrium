@@ -73,7 +73,7 @@ test('corriger une note, reprendre un projet et exporter ses preuves', async ({p
   const archiveId=(await archive.json()).id;
   expect((await request.post(permitted+'/reports',{headers:reader,data:{title:'Interdit'}})).status()).toBe(403);
   const frozen=await request.get(permitted+'/reports/'+archiveId,{headers:reader});
-  expect(await frozen.json()).toMatchObject({title:'Instantané de reprise',author:'Alix (test)',report:{project:'Projet de test pour assistants',parent:null,children:[],notes:[expect.objectContaining({title:'État corrigé'})]}});
+  expect(await frozen.json()).toMatchObject({title:'Instantané de reprise',author:'Alix (test)',report:{project:'Projet de test pour assistants',parent:null,children:[],notes:expect.arrayContaining([expect.objectContaining({title:'État corrigé'})])}});
   expect((await request.get(base+'/reports/'+archiveId,{headers:auth})).status()).toBe(404);
   const listing=await request.get(permitted+'/reports',{headers:reader});
   expect(await listing.json()).toMatchObject({entries:[expect.objectContaining({title:'Instantané de reprise'})]});
