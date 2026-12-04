@@ -1,6 +1,9 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, index, jsonb, pgEnum, pgSequence, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
-import { priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange } from '../shared/model';
+import { boolean, check, index, integer, jsonb, pgEnum, pgSequence, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange, type MemorySnapshot } from '../shared/model';
+
+import type { ProjectReport } from '../shared/report';
+import type { RepositoryProvider } from '../shared/evidence';
 
 export const priority = pgEnum('priority', priorities);
 export const stage = pgEnum('task_stage', stages);
@@ -23,11 +26,14 @@ export const epics = pgTable('epics', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
   name:text('name').notNull(), goal:text('goal').default('').notNull(), criteria:text('criteria').default('').notNull(),
   priority:priority('priority').default('normal').notNull(), createdAt:time(),
+  closedAt:timestamp('closed_at',{withTimezone:true}), completionEvidence:text('completion_evidence').default('').notNull(),
 }, t=>[index('epics_project_idx').on(t.projectId)]);
 export const taskCodeSeq = pgSequence('task_code_seq');
+export const taskOrderSeq = pgSequence('task_order_seq');
 export const tasks = pgTable('tasks', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
   epicId:uuid('epic_id').references(()=>epics.id,{onDelete:'set null'}), name:text('name').notNull(),
+  sortOrder:integer('sort_order').default(sql`nextval('task_order_seq')`).notNull(),
   code:text('code').default(sql`'AT-' || nextval('task_code_seq')::text`).notNull(),
   description:text('description').default('').notNull(), criteria:text('criteria').default('').notNull(),
   evidence:text('evidence').default('').notNull(), nextAction:text('next_action').default('').notNull(),
@@ -51,14 +57,31 @@ export const projectMemory = pgTable('project_memory', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
   kind:memoryKind('kind').notNull(), title:text('title').notNull(), notes:text('notes').notNull(),
   source:text('source').default('').notNull(), author:text('author').notNull(), createdAt:time(),
+  revision:integer('revision').default(1).notNull(),
 }, t=>[index('memory_project_idx').on(t.projectId)]);
+
+export const memoryRevisions = pgTable('memory_revisions', {
+  memoryId:uuid('memory_id').notNull().references(()=>projectMemory.id,{onDelete:'cascade'}),
+  revision:integer('revision').notNull(),
+  prior:jsonb('prior').$type<MemorySnapshot>().notNull(),
+  editor:text('editor').notNull(), source:text('source').$type<TaskAuditSource>().notNull(),
+  createdAt:timestamp('created_at',{withTimezone:true}).default(sql`clock_timestamp()`).notNull(),
+},t=>[primaryKey({columns:[t.memoryId,t.revision]})]);
+
+export const savedReports = pgTable('saved_reports', {
+  id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
+  title:text('title').notNull(), author:text('author').notNull(),
+  report:jsonb('report').$type<ProjectReport>().notNull(), createdAt:time(),
+},t=>[index('saved_reports_project_date_idx').on(t.projectId,t.createdAt)]);
 
 
 export const repositories = pgTable('repositories', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
+  provider:text('provider').$type<RepositoryProvider>().default('github').notNull(),
   name:text('name').notNull(), branch:text('branch').notNull(), private:boolean('private').default(true).notNull(),
   lastSyncAt:timestamp('last_sync_at',{withTimezone:true}),
-},t=>[uniqueIndex('repo_project_name_unique').on(t.projectId,t.name),index('repo_name_idx').on(t.name)]);
+},t=>[uniqueIndex('repo_project_provider_name_unique').on(t.projectId,t.provider,t.name),index('repo_name_idx').on(t.name),
+  check('repo_provider_valid',sql`${t.provider} in ('github','gitlab')`)]);
 export const gitEvents = pgTable('git_events', {
   id:uuid('id').defaultRandom().primaryKey(), repoId:uuid('repo_id').notNull().references(()=>repositories.id,{onDelete:'cascade'}),
   sourceKey:text('source_key').notNull(), kind:text('kind').notNull(), title:text('title').notNull(), link:text('link').notNull(),

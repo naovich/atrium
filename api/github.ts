@@ -3,19 +3,25 @@ import type { RawBodyRequest } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import type { EvidenceObservation, EvidenceSnapshot } from './evidence-source';
+import { gitLabEvidence, gitLabRepoName } from './gitlab';
 import { AccessGuard } from './projects';
-import { gitEvents, projects, repositories } from './schema';
+import { gitEvents, projects, repositories, tasks } from './schema';
 import { Storage } from './storage';
+import { targetedWatches } from './watch-schema';
 import { Alerts } from './alerts';
 import { GitHubApp } from './github-app';
+import { explicitGitProofLinks, gitProofReport } from '../shared/git-proof';
+import type { GitEvent } from '../shared/model';
 
 const uuid=z.uuid();
 const repoName=z.string().trim().min(3).max(140).regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/).refine(v=>!['.','..'].includes(v.split('/')[1]));
 const branchInput=z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9_.\/-]+$/);
 const moveInput=z.strictObject({targetProjectId:uuid});
-const linkInput=z.strictObject({name:repoName,branch:branchInput.default('main')});
+const linkInput=z.strictObject({name:z.string(),provider:z.enum(['github','gitlab']).default('github'),branch:branchInput.default('main')});
 type Repo=typeof repositories.$inferSelect;
-type Event=Omit<typeof gitEvents.$inferInsert,'id'|'repoId'>;
+type Event=EvidenceObservation;
+type GitHubSnapshot=EvidenceSnapshot&{issueStatus:'disabled'|'unavailable'|'synced'};
 type ActorRequest={actor:{kind:'owner'|'assistant'},rawBody?:Buffer};
 const shape=z.looseObject({}).nullish().transform(x=>x??{});
 const obj=(value:unknown):Record<string,unknown>=>{const r=shape.safeParse(value);return r.success?r.data:{};};
@@ -46,6 +52,13 @@ function fromPull(raw:unknown,name:string,action=''):Event|null {
   return {sourceKey:'pull:'+number,kind:'pull_request',title:'#'+number+' '+label(p.title,'Pull request'),
     link:href(name)+'/pull/'+number,status,ref:str(obj(p.base).ref)||null,occurredAt:when};
 }
+function fromIssue(raw:unknown,name:string):Event|null {
+  const i=obj(raw),number=positive(i.number),when=date(i.updated_at??i.created_at);
+  // GitHub's issues API also returns pull requests; avoid duplicating them.
+  if(i.pull_request||!number||!when||!['open','closed'].includes(str(i.state)))return null;
+  return {sourceKey:'issue:'+number,kind:'issue',title:'#'+number+' '+label(i.title,'Issue'),
+    link:href(name)+'/issues/'+number,status:i.state==='closed'?'closed':'open',ref:null,occurredAt:when};
+}
 function fromRun(raw:unknown,name:string,kind:'workflow'|'check'):Event|null {
   const r=obj(raw),number=positive(r.id),when=date(r.updated_at??r.completed_at??r.started_at??r.created_at);
   if(!number||!when)return null;
@@ -57,7 +70,7 @@ function fromRun(raw:unknown,name:string,kind:'workflow'|'check'):Event|null {
 @Injectable()
 export class GitHub {
   constructor(private readonly storage:Storage,private readonly alerts:Alerts,private readonly githubApp:GitHubApp){}
-  private async persist(repo:Repo,records:(Event|null)[]){
+  private async persist(repo:Repo,records:(Event|null)[],webhook=false){
     const unique=new Map<string,Event>();
     for(const e of records)if(e){
       const seen=unique.get(e.sourceKey);
@@ -66,12 +79,21 @@ export class GitHub {
     const items=[...unique.values()];
     if(!items.length)return 0;
     const db=await this.storage.db;
-    await db.insert(gitEvents).values(items.map(e=>({...e,repoId:repo.id}))).onConflictDoUpdate({
-      target:[gitEvents.repoId,gitEvents.sourceKey],
-      set:{kind:sql`excluded.kind`,title:sql`excluded.title`,link:sql`excluded.link`,status:sql`excluded.status`,ref:sql`excluded.ref`,occurredAt:sql`excluded.occurred_at`},
-      setWhere:sql`excluded.occurred_at >= ${gitEvents.occurredAt}`,
+    return db.transaction(async tx=>{
+      // Serialize accepted snapshots for this repository without locking unrelated projects.
+      const [current]=await tx.select({projectId:repositories.projectId,name:repositories.name}).from(repositories).where(eq(repositories.id,repo.id)).for('update');
+      if(!current)return 0;
+      const watched=items.filter(e=>e.kind==='pull_request'||e.kind==='ci');
+      const previous=new Map((watched.length?await tx.select({source:gitEvents.sourceKey,status:gitEvents.status}).from(gitEvents)
+        .where(and(eq(gitEvents.repoId,repo.id),inArray(gitEvents.sourceKey,watched.map(e=>e.sourceKey)))):[]).map(r=>[r.source,r.status]));
+      const accepted=await tx.insert(gitEvents).values(items.map(e=>({...e,repoId:repo.id}))).onConflictDoUpdate({
+        target:[gitEvents.repoId,gitEvents.sourceKey],
+        set:{kind:sql`excluded.kind`,title:sql`excluded.title`,link:sql`excluded.link`,status:sql`excluded.status`,ref:sql`excluded.ref`,occurredAt:sql`excluded.occurred_at`},
+        setWhere:sql`excluded.occurred_at >= ${gitEvents.occurredAt}`,
+      }).returning();
+      for(const event of accepted)await this.alerts.recordGit(tx,current.projectId,current.name,event,previous.get(event.sourceKey),webhook);
+      return accepted.length;
     });
-    return items.length;
   }
   async ensureProject(id:string){
     const [p]=await (await this.storage.db).select({id:projects.id}).from(projects).where(eq(projects.id,read(uuid,id))).limit(1);
@@ -81,15 +103,33 @@ export class GitHub {
     await this.ensureProject(id);
     const db=await this.storage.db;
     const rows=await db.select().from(repositories).where(eq(repositories.projectId,id)).orderBy(repositories.name);
-    const events=rows.length?await db.select().from(gitEvents).where(inArray(gitEvents.repoId,rows.map(r=>r.id))).orderBy(desc(gitEvents.occurredAt),desc(gitEvents.id)).limit(100):[];
-    return {repositories:rows,events};
+    const tickets=await db.select({id:tasks.id,code:tasks.code,name:tasks.name,evidence:tasks.evidence}).from(tasks).where(eq(tasks.projectId,id)).orderBy(tasks.code,tasks.id);
+    // Keep serving a short timeline, but retrieve matching proof beyond that window.
+    // Scope both lookups to current project ownership (including concurrent moves).
+    const ownRepos=db.select({id:repositories.id}).from(repositories).where(eq(repositories.projectId,id));
+    const validCodes=tickets.map(t=>t.code).filter(code=>/^[A-Z0-9_-]{1,60}$/i.test(code)).slice(0,500);
+    const explicit=explicitGitProofLinks(tickets,rows);
+    const [events,linked,byCode]=await Promise.all([
+      rows.length?db.select().from(gitEvents).where(inArray(gitEvents.repoId,ownRepos)).orderBy(desc(gitEvents.occurredAt),desc(gitEvents.id)).limit(100):[],
+      explicit.length?db.select().from(gitEvents)
+        .where(and(inArray(gitEvents.repoId,ownRepos),inArray(gitEvents.link,explicit)))
+        .orderBy(sql`case when ${gitEvents.kind} = 'ci' and ${gitEvents.status} in ('failure','timed_out','action_required') then 0 else 1 end`,desc(gitEvents.occurredAt),desc(gitEvents.id)).limit(750):[],
+      rows.length&&validCodes.length?db.select().from(gitEvents).where(and(
+        inArray(gitEvents.repoId,ownRepos),inArray(gitEvents.kind,['commit','pull_request']),
+        sql`${gitEvents.title} ~* ${'(^|[^A-Z0-9_-])('+validCodes.join('|')+')([^A-Z0-9_-]|$)'}`,
+      )).orderBy(desc(gitEvents.occurredAt),desc(gitEvents.id)).limit(750):[],
+    ]);
+    const serialize=(event:typeof gitEvents.$inferSelect)=>({...event,occurredAt:event.occurredAt.toISOString()}) as GitEvent;
+    const activity=events.map(serialize);
+    const matched=[...new Map([...events,...linked,...byCode].map(e=>[e.id,e])).values()].map(serialize);
+    return {repositories:rows,events:activity,delivery:gitProofReport(tickets,rows,matched)};
   }
   async attach(id:string,body:unknown){
     await this.ensureProject(id);
-    const input=read(linkInput,body),name=input.name.toLowerCase();
+    const input=read(linkInput,body),name=read(input.provider==='gitlab'?gitLabRepoName:repoName,input.name).toLowerCase();
     const db=await this.storage.db;
-    const [row]=await db.insert(repositories).values({projectId:id,name,branch:input.branch}).onConflictDoUpdate({
-      target:[repositories.projectId,repositories.name],set:{branch:input.branch},
+    const [row]=await db.insert(repositories).values({projectId:id,name,provider:input.provider,branch:input.branch}).onConflictDoUpdate({
+      target:[repositories.projectId,repositories.provider,repositories.name],set:{branch:input.branch},
     }).returning();
     return row;
   }
@@ -107,8 +147,11 @@ export class GitHub {
       if(!target||target.parentId!==read(uuid,id).toLowerCase())throw new BadRequestException('Le dépôt ne peut être déplacé que vers un sous-projet direct.');
       const [repo]=await tx.select().from(repositories).where(and(eq(repositories.projectId,id),eq(repositories.id,read(uuid,repoId)))).for('update');
       if(!repo)throw new NotFoundException('Dépôt introuvable.');
-      const [duplicate]=await tx.select({id:repositories.id}).from(repositories).where(and(eq(repositories.projectId,target.id),eq(repositories.name,repo.name)));
+      const [duplicate]=await tx.select({id:repositories.id}).from(repositories).where(and(eq(repositories.projectId,target.id),eq(repositories.provider,repo.provider),eq(repositories.name,repo.name)));
       if(duplicate)throw new ConflictException('Ce dépôt est déjà lié au sous-projet.');
+      // Do not move an owner's original watch with its repository to another project.
+      await tx.delete(targetedWatches).where(and(eq(targetedWatches.projectId,repo.projectId),
+        inArray(targetedWatches.gitEventId,tx.select({id:gitEvents.id}).from(gitEvents).where(eq(gitEvents.repoId,repo.id)))));
       const [moved]=await tx.update(repositories).set({projectId:target.id}).where(eq(repositories.id,repo.id)).returning();
       return moved;
     });
@@ -120,41 +163,42 @@ export class GitHub {
   }
   async sync(id:string,repoId:string){
     const repo=await this.get(id,repoId);
+    const snapshot:EvidenceSnapshot&Partial<Pick<GitHubSnapshot,'issueStatus'>>=repo.provider==='gitlab'
+      ?await gitLabEvidence(process.env.GITLAB_READ_TOKEN?.trim()).read(repo)
+      :await this.readGitHub(repo);
+    const imported=await this.persist(repo,snapshot.events);
+    await (await this.storage.db).update(repositories).set({private:snapshot.private,lastSyncAt:new Date()}).where(eq(repositories.id,repo.id));
+    return {imported,...(snapshot.issueStatus?{issueStatus:snapshot.issueStatus}:{}),...(snapshot.unavailable?.length?{unavailable:snapshot.unavailable}:{})};
+  }
+  private async readGitHub(repo:Repo):Promise<GitHubSnapshot>{
     const token=await this.githubApp.tokenFor(repo.name);
     const name=repo.name.split('/').map(encodeURIComponent).join('/');
     const base='https://api.github.com/repos/'+name;
     const headers:Record<string,string>={Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'Atrium'};
     if(token)headers.Authorization='Bearer '+token;
-    async function request(path:string){
+    async function request(path:string,optional=false){
       try{
         const r=await fetch(base+path,{headers,signal:AbortSignal.timeout(7000),redirect:'error'});
+        if(optional&&[403,404,410].includes(r.status))return null;
         if(!r.ok)throw new Error('HTTP '+r.status);
         return await r.json() as unknown;
       }catch(e){throw new BadGatewayException(token?'Lecture GitHub impossible. Vérifie la branche et les droits de lecture.':'Lecture GitHub impossible. Pour un dépôt privé, utilise « Connecter GitHub ».');}
     }
     const meta=obj(await request(''));
-    const [commits,pulls,runs] = await Promise.all([
+    const [commits,pulls,runs,issues] = await Promise.all([
       request('/commits?per_page=10&sha='+encodeURIComponent(repo.branch)),
       request('/pulls?per_page=10&state=all&sort=updated'),
       request('/actions/runs?per_page=10'),
+      meta.has_issues===false?Promise.resolve(null):request('/issues?per_page=20&state=all&sort=updated',true),
     ]);
-    const imported=await this.persist(repo,[
+    const events=[
       ...array(commits).map(x=>fromCommit(x,repo.name,repo.branch)),
+      ...array(issues).map(x=>fromIssue(x,repo.name)),
       ...array(pulls).map(x=>fromPull(x,repo.name)),
       ...array(obj(runs).workflow_runs).map(x=>fromRun(x,repo.name,'workflow')),
-    ]);
-    await (await this.storage.db).update(repositories).set({private:meta.private!==false,lastSyncAt:new Date()}).where(eq(repositories.id,repo.id));
-    return {imported};
-  }
-  private async saveRun(sub:Repo,run:Event|null){
-    const count=await this.persist(sub,[run]);
-    // Notify only when the persisted state still marks this CI run failed.
-    if(run?.status==='failure'){
-      const [current]=await (await this.storage.db).select({status:gitEvents.status}).from(gitEvents)
-        .where(and(eq(gitEvents.repoId,sub.id),eq(gitEvents.sourceKey,run.sourceKey))).limit(1);
-      if(current?.status==='failure')await this.alerts.emit(sub.projectId,'ciFailure','ci:'+sub.id+':'+run.sourceKey,sub.name+' · '+run.title+' a échoué.');
-    }
-    return count;
+    ];
+    const issueStatus=meta.has_issues===false?'disabled':issues===null?'unavailable':'synced';
+    return {private:meta.private!==false,events:events.flatMap(event=>event?[event]:[]),issueStatus};
   }
   async receive(raw:Buffer|undefined,signature:string|undefined,event:string|undefined,body:unknown){
     const secret=process.env.GITHUB_WEBHOOK_SECRET;
@@ -166,17 +210,19 @@ export class GitHub {
     const repo=repoName.safeParse(obj(payload.repository).full_name);
     if(!repo.success)return {processed:0};
     const name=repo.data.toLowerCase();
-    const subscriptions=await (await this.storage.db).select().from(repositories).where(eq(repositories.name,name));
+    const subscriptions=await (await this.storage.db).select().from(repositories).where(and(eq(repositories.provider,'github'),eq(repositories.name,name)));
     let processed=0;
     for(const sub of subscriptions){
       if(event==='push'&&payload.ref==='refs/heads/'+sub.branch) {
         processed+=await this.persist(sub,array(payload.commits).slice(0,250).map(c=>fromCommit(c,name,sub.branch)));
       } else if(event==='pull_request'){
         processed+=await this.persist(sub,[fromPull(payload.pull_request,name,str(payload.action))]);
+      } else if(event==='issues'){
+        processed+=await this.persist(sub,[fromIssue(payload.issue,name)]);
       } else if(event==='workflow_run'){
-        processed+=await this.saveRun(sub,fromRun(payload.workflow_run,name,'workflow'));
+        processed+=await this.persist(sub,[fromRun(payload.workflow_run,name,'workflow')],true);
       } else if(event==='check_run'){
-        processed+=await this.saveRun(sub,fromRun(payload.check_run,name,'check'));
+        processed+=await this.persist(sub,[fromRun(payload.check_run,name,'check')],true);
       }
     }
     return {processed};
@@ -187,7 +233,7 @@ export class GitHub {
 @UseGuards(AccessGuard)
 export class GitHubController{
   constructor(private readonly github:GitHub){}
-  private owner(req:ActorRequest){if(req.actor.kind!=='owner')throw new ForbiddenException('Cette opération GitHub est réservée au propriétaire.');}
+  private owner(req:ActorRequest){if(req.actor.kind!=='owner')throw new ForbiddenException('Cette opération Git est réservée au propriétaire.');}
   @Get() list(@Param('projectId') id:string){return this.github.list(id);}
   @Post() attach(@Req() req:ActorRequest,@Param('projectId') id:string,@Body() data:unknown){this.owner(req);return this.github.attach(id,data);}
   @Post(':repoId/sync') sync(@Req() req:ActorRequest,@Param('projectId') id:string,@Param('repoId') repoId:string){this.owner(req);return this.github.sync(id,repoId);}

@@ -91,7 +91,7 @@ test('passage de relais MCP et droits par projet', async ({request})=>{
   try {
     await client.connect(new StdioClientTransport({
       command:process.execPath,args:['dist/api/mcp/main.js'],
-      env:{ATRIUM_MCP_TOKEN:editor,ATRIUM_API_ORIGIN:'http://127.0.0.1:3000'}
+      env:{ATRIUM_MCP_TOKEN:editor,ATRIUM_API_ORIGIN:'http://127.0.0.1:'+(process.env.ATRIUM_TEST_API_PORT??'3000')}
     }));
     expect((await client.listTools()).tools.map(t=>t.name)).toContain('update_task');
     const list=await client.callTool({name:'list_projects',arguments:{}});
@@ -107,7 +107,7 @@ test('passage de relais MCP et droits par projet', async ({request})=>{
     expect(next.status()).toBe(200);
     expect(await next.json()).toMatchObject({
       tasks:[{name:'Transmettre à un autre assistant',nextAction:'Relire les preuves'}],
-      memory:[{title:'Passage de relais',author:'Alix (test)'}],
+      memory:expect.arrayContaining([expect.objectContaining({title:'Passage de relais',author:'Alix (test)'})]),
     });
     const deny=await request.post('/api/projects/'+projectId+'/tasks',{headers:{Authorization:'Bearer '+reader},data:{name:'Interdite'}});
     expect(deny.status()).toBe(403);
@@ -124,7 +124,7 @@ test('GitHub facultatif, webhook signé et timeline sans doublon', async ({page,
   await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
   await page.getByRole('link',{name:/Projet de test pour assistants/}).click();
   await page.getByRole('link',{name:'Activité Git'}).click();
-  await page.getByLabel('Dépôt GitHub (propriétaire/nom)').fill('demo/atrium-test');
+  await page.getByLabel('Dépôt (espace de noms/projet)').fill('demo/atrium-test');
   await page.getByRole('button',{name:'Relier le dépôt'}).click();
   await expect(page.getByRole('link',{name:'demo/atrium-test'})).toBeVisible();
 
@@ -211,7 +211,7 @@ test('liens directs, historique navigateur et retour au portefeuille', async ({p
   await expect(page.getByRole('heading',{name:'Projet navigation',exact:true})).toBeVisible();
   await page.getByRole('link',{name:'Activité Git'}).click();
   await expect(page).toHaveURL(projectUrl+'/git');
-  await expect(page.getByRole('heading',{name:'Dépôts GitHub'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Dépôts Git'})).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(projectUrl);
   await expect(page.getByRole('heading',{name:'Projet navigation',exact:true})).toBeVisible();
@@ -222,11 +222,11 @@ test('liens directs, historique navigateur et retour au portefeuille', async ({p
   await expect(page).toHaveURL(projectUrl);
   await page.goForward();
   await expect(page).toHaveURL(projectUrl+'/git');
-  await expect(page.getByRole('heading',{name:'Dépôts GitHub'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Dépôts Git'})).toBeVisible();
   await page.reload();
   await login();
   await expect(page).toHaveURL(projectUrl+'/git');
-  await expect(page.getByRole('heading',{name:'Dépôts GitHub'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Dépôts Git'})).toBeVisible();
   await page.getByRole('link',{name:'Retour aux projets'}).click();
   await expect(page).toHaveURL('/');
   await expect(page.getByRole('heading',{name:'Portefeuille de projets'})).toBeVisible();

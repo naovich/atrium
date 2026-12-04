@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { priorities, stages, stageLabels, type AlertFeed, type Epic, type GitActivity, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
+import { priorities, stages, stageLabels, type Access, type AlertFeed, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
+import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
 import { projectPath, readRoute, type View } from '../shared/navigation';
+import type { ProjectReport } from '../shared/report';
+import { MemoryHistory, PortfolioReport, ReportDetails } from './project-report';
+
+import { GitDeliveryReport } from './git-delivery-report';
 import './theme.css';
+import { ScheduledReportsPanel, TargetedWatchPanel } from './watch-panels';
 
 type GithubConnection = {state:'unavailable'|'unregistered'|'uninstalled'|'connected';installUrl?:string;accounts?:{login:string;selection:'all'|'selected'}[]};
-type Editor = {kind:'project';item?:Project;parentId?:string}|{kind:'epic';item?:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory'};
+type Editor = {kind:'project';item?:Project;parentId?:string}|{kind:'epic';item?:Epic}|{kind:'epicCompletion';item:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory';item?:Memory};
 const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire', git:'Activité Git', alerts:'Alertes'};
 const pLabels={high:'Haute',normal:'Normale',low:'Basse'};
 const kindLabels={decision:'Décision',finding:'Constat',blocker:'Blocage'};
@@ -26,8 +32,8 @@ function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
   return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Relu par':'Changements demandés par'} {review.reviewer}</span>;
 }
 type HistoryPage={entries:TaskAuditEvent[];hasMore:boolean};
-const auditLabels:Record<string,string>={status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',reviewer:'Relecteur déclaré',verdict:'Avis'};
-const auditSource={local:'Local',owner_key:'Clé propriétaire',assistant:'IA'};
+const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',reviewer:'Relecteur déclaré',verdict:'Avis'};
+const auditSource={local:'Local',owner_key:'Clé propriétaire',assistant:'IA',human:'Humain'};
 function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;revision:Workspace;epics:Epic[]}){
   const [open,setOpen]=useState(false),[page,setPage]=useState(0),[result,setResult]=useState<HistoryPage|null>(null),[error,setError]=useState('');
   useEffect(()=>{
@@ -57,7 +63,7 @@ function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;r
         <ol>{result.entries.map(event=><li key={event.id}>
           <div className="tags"><strong>{event.actorName}</strong>{event.source!=='owner_key'&&<span className="badge">{auditSource[event.source]}</span>}</div>
           <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString('fr-FR')}</time>
-          <p>{event.kind==='created'?'Ticket créé':event.kind==='reviewed'?'Revue consignée':event.changes.status?'Statut modifié':'Ticket modifié'}</p>
+          <p>{event.kind==='created'?'Ticket créé':event.kind==='reviewed'?'Revue consignée':event.changes.status?'Statut modifié':event.changes.sortOrder?'Ticket réordonné':'Ticket modifié'}</p>
           <ul>{Object.entries(event.changes).map(([field,change])=><li key={field}>{auditLabels[field]??field} : {event.kind==='updated'&&<>{display(field,change.before)} → </>}{display(field,change.after)}</li>)}</ul>
         </li>)}</ol>}
       {(page>0||result?.hasMore)&&<nav aria-label="Pages de l’historique" className="actions">
@@ -83,29 +89,46 @@ function TaskCode({code}:{code:string}){
     {notice&&<span className="task-code-notice" role="status">{notice}</span>}
   </div>;
 }
-function Dialog({editor,workspace,projects,close,submit,error,busy}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean}){
+function Dialog({editor,workspace,projects,close,submit,error,busy,access}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean;access:Access|null}){
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(()=>{const dialog=ref.current; dialog?.showModal(); return ()=>dialog?.close();},[]);
-  const name=editor.kind==='project'?(editor.item?'Modifier le projet':editor.parentId?'Nouveau sous-projet':'Nouveau projet'):editor.kind==='epic'?(editor.item?'Modifier l’epic':'Nouvel epic'):editor.kind==='task'?(editor.item?'Modifier la tâche':'Nouvelle tâche'):editor.kind==='review'?'Consigner une revue humaine':'Ajouter à la mémoire';
+  useEffect(()=>{
+    const dialog=ref.current;
+    const opener=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    dialog?.showModal();
+    dialog?.querySelector<HTMLElement>('input[required], textarea[required]')?.focus();
+    return ()=>{
+      dialog?.close();
+      if(opener?.isConnected)opener.focus();
+    };
+  },[]);
+  const readOnly=access?.role==='reader';
+  const name=readOnly?'Consulter la tâche':editor.kind==='project'?(editor.item?'Modifier le projet':editor.parentId?'Nouveau sous-projet':'Nouveau projet'):editor.kind==='epic'?(editor.item?'Modifier l’epic':'Nouvel epic'):editor.kind==='epicCompletion'?(editor.item.closedAt?'Rouvrir l’épic':'Terminer l’épic'):editor.kind==='task'?(editor.item?'Modifier la tâche':'Nouvelle tâche'):editor.kind==='review'?'Consigner une revue humaine':editor.item?'Corriger la note':'Ajouter à la mémoire';
   return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();if(!busy)close();}}>
     <form onSubmit={submit} className="dialog-form">
       <header className="dialog-head"><h2 id="dialog-title">{name}</h2><button className="quiet" type="button" disabled={busy} onClick={close} aria-label="Fermer">×</button></header>
-      <div className="dialog-body">
+      <fieldset className="dialog-body" disabled={readOnly}>
         {editor.kind==='project'&&<>
           <Field label="Nom du projet" name="name" value={editor.item?.name} required/>
           <Field label="Description globale" name="description" value={editor.item?.description} wide required/>
           <Field label="Prochaine action" name="nextAction" value={editor.item?.nextAction}/>
           <Field label="Liens utiles" name="links" value={editor.item?.links} wide/>
-          <Select label="Projet parent" name="parentId" value={editor.item?.parentId??editor.parentId??''}>
+          {access?.kind==='owner'&&<Select label="Projet parent" name="parentId" value={editor.item?.parentId??editor.parentId??''}>
             <option value="">Aucun (projet principal)</option>
             {projects.filter(p=>p.id!==editor.item?.id&&(!p.archived||p.id===editor.item?.parentId)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
-          </Select>
+          </Select>}
         </>}
         {editor.kind==='epic'&&<>
           <Field label="Nom de l’epic" name="name" value={editor.item?.name} required/>
           <Field label="Objectif" name="goal" value={editor.item?.goal} wide/>
           <Field label="Critères de fin" name="criteria" value={editor.item?.criteria} wide/>
           <PriorityField value={editor.item?.priority}/>
+        </>}
+        {editor.kind==='epicCompletion'&&<>
+          <p>{editor.item.name}</p>
+          {editor.item.closedAt?<p>La validation actuelle sera retirée ; les statuts des tâches ne changent pas.</p>:<>
+            <p className="preserve">Critères de fin : {editor.item.criteria||'Non renseignés. Modifie l’épic avant de le terminer.'}</p>
+            <Field label="Preuve de réalisation des critères" name="completionEvidence" wide required/>
+          </>}
         </>}
         {editor.kind==='task'&&<>
           {editor.item&&<section aria-label="Code du ticket"><p>Code du ticket</p><TaskCode code={editor.item.code}/></section>}
@@ -128,21 +151,21 @@ function Dialog({editor,workspace,projects,close,submit,error,busy}:{editor:Edit
         </>}
         {editor.kind==='review'&&<>
           <p>Cette revue n’est pas nécessaire pour terminer la tâche.</p>
-          <Field label="Nom du relecteur" name="reviewer" required/>
+          {access?.kind==='human'?<p>Relecteur : {access.name}</p>:<Field label="Nom du relecteur" name="reviewer" required/>}
           <Field label="Version relue (commit, tag ou référence)" name="version" value={editor.item.version} required/>
           <Select label="Avis" name="verdict"><option value="approved">Validée</option><option value="changes">Changements demandés</option></Select>
           <Field label="Remarques" name="notes" wide/>
         </>}
         {editor.kind==='memory'&&<>
-          <Select label="Type" name="kind">{Object.entries(kindLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}</Select>
-          <Field label="Titre" name="title" required/>
-          <Field label="Contexte ou raison" name="notes" wide required/>
-          <Field label="Source (lien ou référence)" name="source"/>
-          <Field label="Auteur" name="author" required/>
+          <Select label="Type" name="kind" value={editor.item?.kind}>{Object.entries(kindLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}</Select>
+          <Field label="Titre" name="title" value={editor.item?.title} required/>
+          <Field label="Contexte ou raison" name="notes" value={editor.item?.notes} wide required/>
+          <Field label="Source (lien ou référence)" name="source" value={editor.item?.source}/>
+          {!editor.item&&(access?.kind!=='owner'?<p>Auteur : {access?.name}</p>:<Field label="Auteur" name="author" required/>)}
         </>}
         {error&&<p role="alert" className="notice failure">{error}</p>}
-      </div>
-      <footer className="dialog-foot"><button type="button" className="soft" onClick={close} disabled={busy}>Annuler</button><button type="submit" className="primary" disabled={busy}>{busy?'Enregistrement…':'Enregistrer'}</button></footer>
+      </fieldset>
+      <footer className="dialog-foot"><button type="button" className="soft" onClick={close} disabled={busy}>{readOnly?'Fermer':'Annuler'}</button>{!readOnly&&<button type="submit" className="primary" disabled={busy}>{busy?'Enregistrement…':'Enregistrer'}</button>}</footer>
     </form>
   </dialog>;
 }
@@ -170,11 +193,17 @@ function UsefulLinks({value}:{value:string}){
     }catch{return part;}
   })}</p>;
 }
+class ApiError extends Error{
+  constructor(message:string,readonly status:number){super(message);}
+}
 
 function App(){
   const [booting,setBooting]=useState(true),[local,setLocal]=useState(false);
   const [connection,setConnection]=useState<GithubConnection|null>(null),[connectionError,setConnectionError]=useState(''),[connectionBusy,setConnectionBusy]=useState(false);
+  const [access,setAccess]=useState<Access|null>(null);
+  const writable=access?.role==='editor', owner=access?.kind==='owner', canReview=writable&&access?.kind!=='assistant';
   const [key,setKey]=useState(''), [projects,setProjects]=useState<PortfolioProject[]>([]), [loadedWorkspace,setWorkspace]=useState<Workspace|null>(null);
+  const mainRef=useRef<HTMLElement>(null),focusOnRoute=useRef(false);
   const draggedTask=useRef<string|null>(null);
   const [dropTarget,setDropTarget]=useState<Stage|null>(null),[movingTask,setMovingTask]=useState<string|null>(null);
   const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
@@ -185,12 +214,13 @@ function App(){
   const [search,setSearch]=useState(''),[portfolioFilter,setPortfolioFilter]=useState<PortfolioFilter>('all'),[epicFilter,setEpicFilter]=useState('all'), [theme,setTheme]=useState(()=>localStorage.getItem('atrium-theme')==='light'?'light':'dark');
   const [alerts,setAlerts]=useState<AlertFeed|null>(null),[alertError,setAlertError]=useState(''),[alertBusy,setAlertBusy]=useState(false),[alertNotice,setAlertNotice]=useState('');
   const [git,setGit]=useState<GitActivity|null>(null),[gitBusy,setGitBusy]=useState(false),[gitError,setGitError]=useState(''),[gitNotice,setGitNotice]=useState('');
-  const [report,setReport]=useState<{completed:{title:string;proof:string}[];blocked:{title:string;proof:string}[];needsDecision:{title:string;proof:string}[]}|null>(null);
+  const [report,setReport]=useState<ProjectReport|null>(null);
+  const [portfolioReport,setPortfolioReport]=useState<ProjectReport[]|null>(null);
   useEffect(()=>{document.documentElement.dataset.theme=theme; localStorage.setItem('atrium-theme',theme);},[theme]);
   async function api<T>(path:string,method='GET',body?:unknown,credential=key,signal?:AbortSignal):Promise<T>{
     const res=await fetch('/api'+path,{signal,method,headers:{'X-Atrium-Local':'1',...(credential?{Authorization:'Bearer '+credential}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
     const data=await res.json().catch(()=>null);
-    if(!res.ok) throw new Error(Array.isArray(data?.message)?data.message.join(' · '):(data?.message??'Service Atrium indisponible.'));
+    if(!res.ok) throw new ApiError(Array.isArray(data?.message)?data.message.join(' · '):(data?.message??'Service Atrium indisponible.'),res.status);
     return data as T;
   }
   async function refreshConnection(){
@@ -204,8 +234,8 @@ function App(){
         const session=await api<{local:boolean}>('/session');
         isLocal=session.local;
         if(!isLocal)return;
-        setLocal(true);
-        setProjects(await api<PortfolioProject[]>('/projects'));
+        const [actor,projects]=await Promise.all([api<Access>('/projects/access'),api<PortfolioProject[]>('/projects')]);
+        setAccess(actor);setLocal(true);setProjects(projects);
         await refreshConnection();
         const marker=new URLSearchParams(location.search).get('github');
         if(marker==='error')setConnectionError('GitHub n’a pas pu enregistrer l’application. Réessaie depuis Atrium.');
@@ -244,21 +274,25 @@ function App(){
   async function login(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); const value=str(new FormData(e.currentTarget),'key');
     setLoading(true);setError('');
-    try{setProjects(await api<PortfolioProject[]>('/projects','GET',undefined,value));setKey(value);}catch(e){setError((e as Error).message);}finally{setLoading(false);}
+    try{
+      const [actor,projects]=await Promise.all([api<Access>('/projects/access','GET',undefined,value),api<PortfolioProject[]>('/projects','GET',undefined,value)]);
+      setAccess(actor);setProjects(projects);setKey(value);
+    }catch(e){setError((e as Error).message);}finally{setLoading(false);}
   }
   function updateRoute(pathname:string){
-    setRoute(readRoute(pathname));setError('');setEditor(null);setReport(null);
+    focusOnRoute.current=true;
+    setRoute(readRoute(pathname));setError('');setEditor(null);setReport(null);setPortfolioReport(null);
     setGit(null);setGitError('');setGitNotice('');setAlerts(null);setAlertError('');setAlertNotice('');
   }
   function navigate(href:string){
-    if(location.pathname===href)return;
+    if(location.pathname+location.hash===href)return;
     history.pushState(null,'',href);
-    updateRoute(href);
+    updateRoute(location.pathname);
     window.scrollTo(0,0);
   }
   function follow(e:MouseEvent<HTMLAnchorElement>){
     if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
-    e.preventDefault();navigate(e.currentTarget.pathname);
+    e.preventDefault();navigate(e.currentTarget.pathname+e.currentTarget.hash);
   }
   useEffect(()=>{
     const onPop=()=>updateRoute(location.pathname);
@@ -292,27 +326,55 @@ function App(){
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[projectId,ready,key]);
+  useEffect(()=>{
+    if(!focusOnRoute.current)return;
+    focusOnRoute.current=false;
+    mainRef.current?.focus();
+  },[route]);
+  useEffect(()=>{
+    const target=location.hash.slice(1);
+    if(!target||!workspace)return;
+    const frame=requestAnimationFrame(()=>{
+      const el=document.getElementById(target);
+      el?.focus({preventScroll:true});el?.scrollIntoView({block:'center'});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[route,workspace]);
   function edit(value:Editor){setEditError('');setEditor(value);}
   async function save(e:FormEvent<HTMLFormElement>){
-    e.preventDefault(); if(!editor||busy)return;
+    e.preventDefault(); if(!editor||busy||!writable)return;
     const d=new FormData(e.currentTarget); const f=(...keys:string[])=>Object.fromEntries(keys.map(k=>[k,str(d,k)]));
     let path='/projects'+(workspace?'/'+workspace.project.id:'');
     let method='POST';let body:unknown;
+    const ifCurrent=editor.kind==='project'||editor.kind==='epic'||editor.kind==='task'
+      ?editor.item&&{expectedRevision:editor.item.revision}:undefined;
     if(editor.kind==='project'){
-      path='/projects'+(editor.item?'/'+editor.item.id:''); method=editor.item?'PATCH':'POST';body={...f('name','description','nextAction','links'),parentId:str(d,'parentId')||null};
+      path='/projects'+(editor.item?'/'+editor.item.id:''); method=editor.item?'PATCH':'POST';body={...f('name','description','nextAction','links'),...(owner?{parentId:str(d,'parentId')||null}:{}),...ifCurrent};
     }else if(editor.kind==='epic'){
-      path+='/epics'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';body=f('name','goal','criteria','priority');
+      path+='/epics'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';body={...f('name','goal','criteria','priority'),...ifCurrent};
+    }else if(editor.kind==='epicCompletion'){
+      path+='/epics/'+editor.item.id+'/completion';method='PATCH';
+      body=editor.item.closedAt?{closed:false,expectedRevision:editor.item.revision}:{closed:true,evidence:str(d,'completionEvidence'),expectedRevision:editor.item.revision};
     }else if(editor.kind==='task'){
       path+='/tasks'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';
-      body={...f('name','status','priority','assignee','description','criteria','evidence','version','nextAction'),epicId:str(d,'epicId')||null,blocked:d.has('blocked'),needsDecision:d.has('needsDecision')};
+      body={...ifCurrent,...f('name','status','priority','assignee','description','criteria','evidence','version','nextAction'),epicId:str(d,'epicId')||null,blocked:d.has('blocked'),needsDecision:d.has('needsDecision')};
     }else if(editor.kind==='review'){
-      path+='/tasks/'+editor.item.id+'/reviews';body=f('reviewer','verdict','version','notes');
+      path+='/tasks/'+editor.item.id+'/reviews';body={...f('reviewer','verdict','version','notes'),...(access?.kind==='human'?{reviewer:access.name}:{})};
     }else{
-      path+='/memory';body=f('kind','title','notes','source','author');
+      path+='/memory'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';
+      body=editor.item?{...f('kind','title','notes','source'),expectedRevision:editor.item.revision}:{...f('kind','title','notes','source','author'),...(!owner?{author:access?.name}:{})};
     }
     setBusy(true);setEditError('');
     let saved:{id:string};
-    try{saved=await api(path,method,body);}catch(e){setEditError((e as Error).message);setBusy(false);return;}
+    try{saved=await api(path,method,body);}catch(e){
+      setEditError((e as Error).message);setBusy(false);
+      if(e instanceof ApiError&&e.status===409&&workspace){
+        const id=workspace.project.id;
+        // Keep the dialog (and unsaved text); refresh only the underlying card/board.
+        try{const fresh=await api<Workspace>('/projects/'+id);if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);}catch{ /* keep edit error */ }
+      }
+      return;
+    }
     setEditor(null);setBusy(false);setReport(null);
     try{
       if(editor.kind==='project'){
@@ -329,8 +391,27 @@ function App(){
   const blocked=workspace?.tasks.filter(t=>t.blocked).length??0;
   const relevant=workspace?.tasks.filter(t=>epicFilter==='all'||(t.epicId??'none')===epicFilter)??[];
   async function refreshReport(){
-    if(!workspace)return;setError('');
-    try{setReport(await api<NonNullable<typeof report>>('/projects/'+workspace.project.id+'/report'));}catch(e){setError((e as Error).message);}
+    setError('');
+    try{
+      if(!workspace){
+        const data=await api<{projects:ProjectReport[]}>('/projects/report');
+        if(readRoute(location.pathname).view==='portfolio')setPortfolioReport(data.projects);
+      }else{
+        const id=workspace.project.id;
+        const data=await api<ProjectReport>('/projects/'+id+'/report');
+        if(readRoute(location.pathname).projectId===id)setReport(data);
+      }
+    }catch(e){setError((e as Error).message);}
+  }
+  async function exportProject(){
+    if(!workspace)return;
+    setError('');
+    try{
+      const data=await api<unknown>('/projects/'+workspace.project.id+'/export');
+      const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+'\n'],{type:'application/json'}));
+      const link=document.createElement('a');link.href=url;link.download='atrium-'+workspace.project.id+'.json';
+      link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(e){setError((e as Error).message);}
   }
   async function loadGit(projectId:string,signal?:AbortSignal){
     setGitError('');
@@ -343,7 +424,7 @@ function App(){
     const form=e.currentTarget, values=new FormData(form);
     setGitBusy(true);setGitError('');setGitNotice('');
     try{
-      await api('/projects/'+projectId+'/github','POST',{name:str(values,'repo'),branch:str(values,'branch')||'main'});
+      await api('/projects/'+projectId+'/github','POST',{name:str(values,'repo'),branch:str(values,'branch')||'main',provider:str(values,'provider')||'github'});
       form.reset();setGitNotice('Dépôt relié. Lance une synchronisation pour importer son activité.');await loadGit(projectId);
     }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
   }
@@ -353,8 +434,12 @@ function App(){
     const projectId=workspace.project.id;
     setGitBusy(true);setGitError('');setGitNotice('');
     try{
-      const data=await api<{imported?:number}>('/projects/'+projectId+'/github/'+repo.id+(action==='sync'?'/sync':''),action==='sync'?'POST':'DELETE');
-      setGitNotice(action==='sync'?((data.imported??0)+' événements lus. La timeline est à jour.'):'Dépôt délié.');await loadGit(projectId);
+      const data=await api<{imported?:number;issueStatus?:'disabled'|'unavailable'|'synced';unavailable?:string[]}>('/projects/'+projectId+'/github/'+repo.id+(action==='sync'?'/sync':''),action==='sync'?'POST':'DELETE');
+      const unavailable=data.unavailable?.map(feature=>feature==='pipelines'?'pipelines':'merge requests')??[];
+      const details=unavailable.length?' Synchronisation GitLab partielle : '+unavailable.join(', ')+' indisponibles.'
+        : data.issueStatus==='unavailable'?' Issues non synchronisées : vérifie la permission Issues en lecture sur GitHub.'
+        : data.issueStatus==='disabled'?' Issues désactivées sur ce dépôt.':' La timeline est à jour.';
+      setGitNotice(action==='sync'?((data.imported??0)+' événements lus.'+details):'Dépôt délié.');await loadGit(projectId);
     }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
   }
   async function moveGit(e:FormEvent<HTMLFormElement>,repo:Repository){
@@ -402,7 +487,7 @@ function App(){
   async function toggleArchive(){
     if(!workspace)return;setError('');
     try{
-      const updated=await api<Project>('/projects/'+workspace.project.id,'PATCH',{archived:!workspace.project.archived});
+      const updated=await api<Project>('/projects/'+workspace.project.id,'PATCH',{archived:!workspace.project.archived,expectedRevision:workspace.project.revision});
       setWorkspace({...workspace,project:updated});setProjects(p=>p.map(x=>x.id===updated.id?{...x,...updated}:x));
     }catch(e){setError((e as Error).message);}
   }
@@ -411,8 +496,12 @@ function App(){
     const id=workspace.project.id, path='/projects/'+id;
     setMovingTask(task.id);setError('');setReport(null);
     try{
-      const changed=await api<Task>(path+'/tasks/'+task.id,'PATCH',{status,expectedStatus:task.status});
+      const changed=await api<Task>(path+'/tasks/'+task.id,'PATCH',{status,expectedStatus:task.status,expectedRevision:task.revision});
       setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===changed.id?changed:t)}:current);
+      if(changed.status!=='done'&&workspace.epics.some(e=>e.id===changed.epicId&&e.closedAt)){
+        const refreshed=await api<Workspace>(path);
+        if(readRoute(location.pathname).projectId===id)setWorkspace(refreshed);
+      }
     }catch(e){
       setError((e as Error).message);
       try{const data=await api<Workspace>(path);if(readRoute(location.pathname).projectId===id)setWorkspace(data);}catch{ /* keep the original message */ }
@@ -426,26 +515,49 @@ function App(){
     finishDrag();
     if(task)void moveTask(task,status);
   }
-  function drawTask(t:Task){
+  const [reordering,setReordering]=useState(false);
+  async function reorder(task:Task,neighbor:Task,direction:'up'|'down'){
+    if(reordering||!workspace||!writable)return;
+    const id=workspace.project.id,path='/projects/'+id;
+    setReordering(true);setError('');
+    try{
+      const changed=await api<{task:Task;neighbor:Task}>(path+'/tasks/'+task.id+'/order','PATCH',{neighborId:neighbor.id,direction,expectedRevision:task.revision,expectedNeighborRevision:neighbor.revision});
+      setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===changed.task.id?changed.task:t.id===changed.neighbor.id?changed.neighbor:t).sort((a,b)=>a.sortOrder-b.sortOrder)}:current);
+    }catch(e){
+      setError((e as Error).message);
+      try{const data=await api<Workspace>(path);if(readRoute(location.pathname).projectId===id)setWorkspace(data);}catch{ /* keep the original message */ }
+    }finally{setReordering(false);}
+  }
+  function drawBacklogTasks(items:Task[]){
+    return items.map((item,index)=>drawTask(item,{previous:items[index-1],next:items[index+1]}));
+  }
+  function drawTask(t:Task,order?:{previous?:Task;next?:Task}){
     if(!workspace)return null;
-    return <article className="task-card" key={t.id} aria-label={t.name}>
-      {view==='board'&&<span className="drag-handle" aria-hidden="true" draggable={!movingTask} title="Faire glisser le ticket"
+    return <article className="task-card" key={t.id} id={'task-'+t.id} tabIndex={-1} aria-label={t.name}>
+      {view==='board'&&writable&&<span className="drag-handle" aria-hidden="true" draggable={!movingTask} title="Faire glisser le ticket"
         onDragStart={e=>{draggedTask.current=t.id;e.dataTransfer.setData('text/plain',t.name);e.dataTransfer.effectAllowed='move';}}
         onDragEnd={finishDrag}>⠿ Glisser</span>}
       <TaskCode code={t.code}/>
       <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{taskCaption(t.name,t.code)}</button>
       {t.nextAction&&<p>{t.nextAction}</p>}
       <div className="tags">{t.blocked&&<span className="badge warning">Bloquée</span>}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}</div>
-      <footer><span>{t.assignee||pLabels[t.priority]}</span><button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button></footer>
-      {view==='board'&&<label className="field">Déplacer vers<select aria-label={'Déplacer '+t.name} value={t.status} disabled={movingTask!==null} onChange={e=>void moveTask(t,e.target.value as Stage)}>
+      <footer><span>{t.assignee||pLabels[t.priority]}</span>{canReview&&<button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button>}</footer>
+      {view==='board'&&writable&&<label className="field">Déplacer vers<select aria-label={'Déplacer '+t.name} value={t.status} disabled={movingTask!==null} onChange={e=>void moveTask(t,e.target.value as Stage)}>
         {stages.map(stage=><option key={stage} value={stage}>{stageLabels[stage]}</option>)}
       </select></label>}
+      {writable&&order&&<div className="actions task-order" aria-label="Ordre du ticket">
+        <button type="button" className="text-button" aria-label={'Monter '+t.code} aria-disabled={!order.previous||reordering}
+          onClick={()=>{if(order.previous)void reorder(t,order.previous,'up');}}>↑ Monter</button>
+        <button type="button" className="text-button" aria-label={'Descendre '+t.code} aria-disabled={!order.next||reordering}
+          onClick={()=>{if(order.next)void reorder(t,order.next,'down');}}>↓ Descendre</button>
+      </div>}
       <TaskHistory task={t} revision={workspace} epics={workspace.epics} ownerKey={key}/>
       {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><p key={r.id}>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>)}</details>}
     </article>;
   }
 
   return <div className="app">
+    <a className="skip-link" href="#atrium-main" onClick={e=>{e.preventDefault();mainRef.current?.focus();}}>Aller au contenu</a>
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark" aria-hidden="true">▥</span><strong>Atrium</strong></div>
       <p className="sidebar-label">ESPACE DE TRAVAIL</p>
@@ -457,20 +569,22 @@ function App(){
           return <span className="nav-disabled" aria-disabled="true" key={v}>{label}</span>;
         })}
       </nav>
-      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{key&&<button className="text-button" onClick={()=>{setKey('');setProjects([]);setWorkspace(null);setReport(null);setGit(null);}}>Verrouiller</button>}</div>
+      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{access?.kind==='human'&&<span>{access.name}{access.role==='reader'?' · Lecture seule':''}</span>}{key&&<button className="text-button" onClick={()=>{setKey('');setAccess(null);setEditor(null);setProjects([]);setWorkspace(null);setReport(null);setPortfolioReport(null);setGit(null);}}>Verrouiller</button>}</div>
     </aside>
-    <main className="main">
+    <main className="main" id="atrium-main" ref={mainRef} tabIndex={-1} aria-busy={booting||loading}>
       {booting?<p role="status">Chargement…</p>:!key&&!local?<section className="panel login">
-        <p className="eyebrow">ESPACE PRIVÉ</p><h1>Tous tes projets au même endroit.</h1><p>Saisis la clé d’accès définie pour cette instance Atrium.</p>
+        <p className="eyebrow">ESPACE PRIVÉ</p><h1>Tous tes projets au même endroit.</h1><p>Saisis la clé d’accès de ton compte ou celle de l’instance Atrium.</p>
         <form onSubmit={login}><Field name="key" label="Clé d’accès" kind="password" required/><button className="primary" disabled={loading}>{loading?'Connexion…':'Ouvrir Atrium'}</button></form>
         {error&&<p role="alert" className="notice failure">{error}</p>}
       </section>:<>
         {projectId&&<a href={workspace?.parent?projectPath(workspace.parent.id):'/'} onClick={follow} className="text-button project-back"><span aria-hidden="true">←</span> {workspace?.parent?'Retour à '+workspace.parent.name:'Retour aux projets'}</a>}
         <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name||'Fiche projet':viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
-        {view==='portfolio'?<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>:view==='project'?<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>:view==='backlog'?<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>:view==='board'?<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>:view==='memory'?<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>:null}</header>
+        {view==='portfolio'?(owner&&<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>):view==='project'?(writable&&<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>):view==='backlog'?(writable&&<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>):view==='board'?(writable&&<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>):view==='memory'?(writable&&<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>):null}</header>
         {error&&<p className="notice failure" role="alert">{error}</p>}{loading&&<p role="status">Chargement…</p>}
         {view==='portfolio'&&<>
           {githubConnection()}
+          <button type="button" className="soft" onClick={()=>void refreshReport()}>Compte rendu du portefeuille</button>
+          {portfolioReport&&<PortfolioReport reports={portfolioReport} follow={follow}/>}
           <div className="metrics"><section className="panel"><span>Projets principaux actifs</span><strong>{projects.filter(p=>!p.archived&&!p.parentId).length}</strong></section><section className="panel"><span>Archivés</span><strong>{projects.filter(p=>p.archived).length}</strong></section></div>
           <section className="panel"><div className="section-head"><h2>Projets</h2><div className="actions portfolio-filters">
             <label className="field">Rechercher un projet<input placeholder="Rechercher…" value={search} onChange={e=>setSearch(e.target.value)}/></label>
@@ -487,74 +601,78 @@ function App(){
               </span>}</span>
               <span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span>
             </a>)}</section>
+          {owner&&<ScheduledReportsPanel api={api} projects={projects} follow={follow}/>}
         </>}
         {view==='project'&&workspace&&<>
-          <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><UsefulLinks value={workspace.project.links}/></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button></section></div>
+          <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><UsefulLinks value={workspace.project.links}/></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button><button type="button" className="soft" onClick={()=>void exportProject()}>Exporter en JSON</button></section></div>
           <div className="metrics"><section className="panel"><span>Tâches terminées</span><strong>{done} / {workspace.tasks.length}</strong></section><section className="panel"><span>Bloquées</span><strong>{blocked}</strong></section></div>
-          {report&&<section className="panel report"><h2>Compte rendu</h2>{([['Terminé',report.completed],['Bloqué',report.blocked],['À valider',report.needsDecision]] as const).map(([label,rows])=><div key={label}><h3>{label}</h3>{rows.length?rows.map(t=><p key={t.title}>{t.title}{t.proof?' · '+t.proof:''}</p>):<p>Aucun élément.</p>}</div>)}</section>}
+          {report&&<section className="panel report"><h2>Compte rendu et reprise</h2><ReportDetails report={report} follow={follow}/></section>}
           <div className="split">
             <section className="panel" aria-labelledby="subprojects-title">
-              <div className="section-head"><h2 id="subprojects-title">Sous-projets</h2><button className="soft" type="button" onClick={()=>edit({kind:'project',parentId:workspace.project.id})}>Ajouter un sous-projet</button></div>
+              <div className="section-head"><h2 id="subprojects-title">Sous-projets</h2>{owner&&<button className="soft" type="button" onClick={()=>edit({kind:'project',parentId:workspace.project.id})}>Ajouter un sous-projet</button>}</div>
               {workspace.children.length===0?<p>Aucun sous-projet.</p>:workspace.children.map(p=><a key={p.id} className="relation-row text-button" href={projectPath(p.id)} onClick={follow}>{p.name}{p.archived?' (archivé)':''} <span aria-hidden="true">›</span></a>)}
             </section>
             <section className="panel" aria-labelledby="dependencies-title">
               <h2 id="dependencies-title">Dépendances</h2><p>Projets utilisés, sans déplacer leurs tâches ni changer leur parent.</p>
-              {workspace.dependencies.map(p=><div key={p.id} className="repo-row"><a className="text-button" href={projectPath(p.id)} onClick={follow}>{p.name}{p.archived?' (archivé)':''}</a><button type="button" className="text-button" disabled={busy} onClick={()=>void changeDependency(p.id,'DELETE')} aria-label={'Retirer la dépendance '+p.name}>Retirer</button></div>)}
-              <form className="actions" onSubmit={e=>{e.preventDefault();void changeDependency(str(new FormData(e.currentTarget),'dependencyId'),'POST');}}>
+              {workspace.dependencies.map(p=><div key={p.id} className="repo-row"><a className="text-button" href={projectPath(p.id)} onClick={follow}>{p.name}{p.archived?' (archivé)':''}</a>{owner&&<button type="button" className="text-button" disabled={busy} onClick={()=>void changeDependency(p.id,'DELETE')} aria-label={'Retirer la dépendance '+p.name}>Retirer</button>}</div>)}
+              {owner&&<form className="actions" onSubmit={e=>{e.preventDefault();void changeDependency(str(new FormData(e.currentTarget),'dependencyId'),'POST');}}>
                 <label className="field">Projet utilisé<select name="dependencyId" defaultValue="" required><option value="" disabled>Choisir un projet</option>
                   {projects.filter(p=>p.id!==workspace.project.id&&!p.archived&&!workspace.dependencies.some(x=>x.id===p.id)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
                 </select></label><button className="soft" disabled={busy}>Ajouter une dépendance</button>
-              </form>
+              </form>}
             </section>
           </div>
-          <button className="text-button" onClick={()=>void toggleArchive()}>{workspace.project.archived?'Désarchiver le projet':'Archiver le projet'}</button>
+          {owner&&<button className="text-button" onClick={()=>void toggleArchive()}>{workspace.project.archived?'Désarchiver le projet':'Archiver le projet'}</button>}
         </>}
         {view==='backlog'&&workspace&&<div className="backlog">
           {[...workspace.epics].sort((a,b)=>priorities.indexOf(a.priority)-priorities.indexOf(b.priority)).map(ep=>{
             const tasks=workspace.tasks.filter(t=>t.epicId===ep.id);
-            return <details className="panel epic" key={ep.id} open><summary><strong>{ep.name}</strong><span className="badge">{tasks.filter(t=>t.status==='done').length} / {tasks.length} terminées</span>{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
+            return <details className="panel epic" key={ep.id} open><summary><strong>{ep.name}</strong><span className="badge">{tasks.filter(t=>t.status==='done').length} / {tasks.length} terminées</span>{ep.closedAt&&<span className="badge success">Épic terminé</span>}{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
               {ep.goal&&<p className="preserve">{ep.goal}</p>}{ep.criteria&&<p className="preserve"><strong>Critères : </strong>{ep.criteria}</p>}
-              <div className="actions"><button className="text-button" onClick={()=>edit({kind:'epic',item:ep})}>Modifier l’epic</button><button className="text-button" onClick={()=>edit({kind:'task',epicId:ep.id})}>Ajouter une tâche</button></div>
-              <div className="task-list">{tasks.map(drawTask)}</div>
+              {ep.closedAt&&<p className="preserve"><strong>Preuve :</strong> {ep.completionEvidence}</p>}
+              {writable&&<div className="actions"><button className="text-button" onClick={()=>edit({kind:'epic',item:ep})}>Modifier l’epic</button><button className="text-button" onClick={()=>edit({kind:'task',epicId:ep.id})}>Ajouter une tâche</button><button className="text-button" onClick={()=>edit({kind:'epicCompletion',item:ep})}>{ep.closedAt?'Rouvrir l’épic':'Terminer l’épic'}</button></div>}
+              <div className="task-list">{drawBacklogTasks(tasks)}</div>
             </details>;
           })}
-          <section className="panel"><h2>À classer</h2><div className="task-list">{workspace.tasks.filter(t=>!t.epicId).map(drawTask)}</div>{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>
+          <section className="panel"><h2>À classer</h2><div className="task-list">{drawBacklogTasks(workspace.tasks.filter(t=>!t.epicId))}</div>{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>
         </div>}
         {view==='board'&&workspace&&<>
           <div className="board-filter"><label className="field">Filtrer par epic<select value={epicFilter} onChange={e=>setEpicFilter(e.target.value)}><option value="all">Tous les epics</option><option value="none">À classer</option>{workspace.epics.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
           <div className="board">{stages.map(s=><section key={s} className={'column '+s+(dropTarget===s?' drop-target':'')} aria-label={stageLabels[s]}
             onDragOver={e=>{if(draggedTask.current){e.preventDefault();e.dataTransfer.dropEffect='move';setDropTarget(s);}}}
             onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setDropTarget(current=>current===s?null:current);}}
-            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(drawTask)}</section>)}</div>
+            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(t=>drawTask(t))}</section>)}</div>
         </>}
         {view==='git'&&workspace&&<>
           {githubConnection()}
-          <section className="panel" aria-labelledby="github-links"><h2 id="github-links">Dépôts GitHub</h2>
+          <section className="panel" aria-labelledby="github-links"><h2 id="github-links">Dépôts Git</h2>
             <p>Cette intégration est facultative. Elle ne modifie ni les dépôts ni les branches.</p>
-            <form className="actions repo-form" onSubmit={linkGit}>
-              <Field label="Dépôt GitHub (propriétaire/nom)" name="repo" required/>
+            {owner&&<form className="actions repo-form" onSubmit={linkGit}>
+              <Select label="Source Git" name="provider" value="github">{repositoryProviders.map(provider=><option key={provider} value={provider}>{repositoryProviderLabels[provider]}</option>)}</Select>
+              <Field label="Dépôt (espace de noms/projet)" name="repo" required/>
               <Field label="Branche de référence" name="branch" value="main"/>
               <button type="submit" className="primary" disabled={gitBusy}>Relier le dépôt</button>
-            </form>
+            </form>}
             {gitError&&<p role="alert" className="notice failure">{gitError}</p>}
             {gitNotice&&<p role="status">{gitNotice}</p>}
             {git?.repositories.map(repo=><div key={repo.id} className="repo-row">
-              <div><a className="text-button" href={'https://github.com/'+repo.name} target="_blank" rel="noreferrer">{repo.name}</a><p>{repo.branch} · {repo.lastSyncAt?'Dernière lecture : '+new Date(repo.lastSyncAt).toLocaleString('fr-FR'):'Pas encore synchronisé'}</p></div>
-              <div className="actions"><button className="soft" onClick={()=>void gitAction(repo,'sync')} disabled={gitBusy}>Synchroniser</button><button className="text-button" onClick={()=>void gitAction(repo,'detach')} disabled={gitBusy}>Délier</button></div>
-              {workspace.children.some(p=>!p.archived)&&<form className="actions" onSubmit={e=>void moveGit(e,repo)}>
+              <div><a className="text-button" href={repositoryWebUrl(repo.provider,repo.name)} target="_blank" rel="noreferrer">{repo.name}</a><p>{repositoryProviderLabels[repo.provider]} · {repo.branch} · {repo.lastSyncAt?'Dernière lecture : '+new Date(repo.lastSyncAt).toLocaleString('fr-FR'):'Pas encore synchronisé'}</p></div>
+              {owner&&<div className="actions"><button className="soft" onClick={()=>void gitAction(repo,'sync')} disabled={gitBusy}>Synchroniser</button><button className="text-button" onClick={()=>void gitAction(repo,'detach')} disabled={gitBusy}>Délier</button></div>}
+              {owner&&workspace.children.some(p=>!p.archived)&&<form className="actions" onSubmit={e=>void moveGit(e,repo)}>
                 <label className="field">Déplacer vers un sous-projet<select name="targetProjectId" defaultValue="" required><option value="" disabled>Choisir un sous-projet</option>{workspace.children.filter(p=>!p.archived).map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select></label>
                 <button className="soft" disabled={gitBusy}>Déplacer le dépôt</button>
               </form>}
             </div>)}
           </section>
-          <section className="panel" aria-labelledby="github-timeline"><h2 id="github-timeline">Chronologie GitHub</h2>
+          <GitDeliveryReport report={git?.delivery??[]}/>
+          <section className="panel" aria-labelledby="github-timeline"><h2 id="github-timeline">Chronologie Git</h2>
             {!git?.events.length&&<p className="empty">Aucun événement importé.</p>}
             {git?.events.map(event=>{
               const repo=git.repositories.find(r=>r.id===event.repoId);
-              const states: Record<string,string>={pushed:'Commit poussé',open:'PR ouverte',draft:'PR en brouillon',closed:'Fermée sans fusion',merged:'Fusionnée',success:'Réussie',failure:'En échec',completed:'Terminée',queued:'En attente',in_progress:'En cours',cancelled:'Annulée',action_required:'Action requise'};
+              const states: Record<string,string>={pushed:'Commit poussé',open:repo?.provider==='gitlab'?'MR ouverte':'PR ouverte',draft:repo?.provider==='gitlab'?'MR en brouillon':'PR en brouillon',closed:'Fermée sans fusion',merged:'Fusionnée',success:'Réussie',failure:'En échec',completed:'Terminée',queued:'En attente',in_progress:'En cours',cancelled:'Annulée',action_required:'Action requise',skipped:'Ignorée',unknown:'État inconnu'};
               return <article className="repo-row" key={event.id}>
                 <div><a className="text-button" href={event.link} target="_blank" rel="noreferrer">{event.title}</a><p>{repo?.name} · {new Date(event.occurredAt).toLocaleString('fr-FR')}{event.ref?' · '+event.ref:''}</p></div>
-                <span className={'badge '+(event.status==='success'||event.status==='merged'?'success':event.status==='failure'||event.status==='closed'?'warning':'')}>{states[event.status]??event.status}</span>
+                <span className={'badge '+(event.status==='success'||event.status==='merged'?'success':event.status==='failure'||event.status==='closed'?'warning':'')}>{event.kind==='issue'?(event.status==='closed'?'Issue fermée':'Issue ouverte'):(states[event.status]??event.status)}</span>
               </article>;
             })}
           </section>
@@ -562,7 +680,7 @@ function App(){
         {view==='alerts'&&workspace&&<>
           <section className="panel"><h2>Surveillance du projet</h2>
             <p>Les alertes sont enregistrées ici, sans envoi externe. Décoche une option pour arrêter le suivi correspondant.</p>
-            {alerts&&<form className="watch-form" key={Object.values(alerts.settings).join('-')} onSubmit={saveWatch}>
+            {owner&&alerts&&<form className="watch-form" key={Object.values(alerts.settings).join('-')} onSubmit={saveWatch}>
               <label><input type="checkbox" name="taskBlocked" defaultChecked={alerts.settings.taskBlocked}/> Nouvelle tâche bloquée</label>
               <label><input type="checkbox" name="decisionNeeded" defaultChecked={alerts.settings.decisionNeeded}/> Décision demandée</label>
               <label><input type="checkbox" name="ciFailure" defaultChecked={alerts.settings.ciFailure}/> Échec CI (événement GitHub reçu)</label>
@@ -571,18 +689,19 @@ function App(){
             {alertError&&<p role="alert" className="notice failure">{alertError}</p>}
             {alertNotice&&<p role="status">{alertNotice}</p>}
           </section>
+          {owner&&<TargetedWatchPanel key={workspace.project.id} workspace={workspace} api={api}/>}
           <section className="panel"><div className="section-head"><h2>Alertes reçues</h2><button className="soft" onClick={()=>void loadAlerts(workspace.project.id)}>Actualiser</button></div>
             {!alerts?.alerts.length&&<p className="empty">Aucune alerte.</p>}
             {alerts?.alerts.map(a=><article className="repo-row" key={a.id}><div><strong>{a.title}</strong><p>{new Date(a.createdAt).toLocaleString('fr-FR')}</p></div>
-            {a.read?<span className="badge">Lue</span>:<button className="text-button" onClick={()=>void readAlert(a.id)}>Marquer comme lue</button>}</article>)}
+            {a.read?<span className="badge">Lue</span>:owner&&<button className="text-button" onClick={()=>void readAlert(a.id)}>Marquer comme lue</button>}</article>)}
           </section>
         </>}
         {view==='memory'&&workspace&&<section className="panel memory">
-          {workspace.memory.length===0?<p className="empty">Aucune note pour ce projet.</p>:workspace.memory.map(m=><article key={m.id}><span className="badge">{kindLabels[m.kind]}</span><h2>{m.title}</h2><p className="preserve">{m.notes}</p>{m.source&&<p className="preserve">Source : {m.source}</p>}<small>{m.author} · {new Date(m.createdAt).toLocaleDateString('fr-FR')}</small></article>)}
+          {workspace.memory.length===0?<p className="empty">Aucune note pour ce projet.</p>:workspace.memory.map(m=><article key={m.id} id={'note-'+m.id} tabIndex={-1}><span className="badge">{kindLabels[m.kind]}</span><h2>{m.title}</h2><p className="preserve">{m.notes}</p>{m.source&&<p className="preserve">Source : {m.source}</p>}<small>{m.author} · {new Date(m.createdAt).toLocaleDateString('fr-FR')}</small>{writable&&<button type="button" className="text-button" onClick={()=>edit({kind:'memory',item:m})}>Corriger la note</button>}{m.revision>1&&<MemoryHistory key={m.revision} note={m} workspace={workspace} request={api}/>}</article>)}
         </section>}
       </>}
     </main>
-    {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy}/>}
+    {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy} access={access}/>}
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

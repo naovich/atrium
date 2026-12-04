@@ -1,17 +1,28 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { alerts,watches,projects } from './schema';
 import { Storage } from './storage';
+import { TargetedWatch } from './targeted-watch';
+import { BackgroundFailures } from './background-failures';
 
 const defaults={taskBlocked:false,decisionNeeded:false,ciFailure:false};
 const flags=z.strictObject({taskBlocked:z.boolean(),decisionNeeded:z.boolean(),ciFailure:z.boolean()});
 const validId=(x:string)=>{if(!z.uuid().safeParse(x).success)throw new BadRequestException('Identifiant invalide.');};
-type Flag=keyof typeof defaults;
 
 @Injectable()
 export class Alerts {
-  constructor(private readonly storage:Storage){}
+  private readonly logger=new Logger(Alerts.name);
+  private readonly diagnostics=new BackgroundFailures(signal=>this.logger.warn(signal));
+  constructor(private readonly storage:Storage,private readonly targeted:TargetedWatch){}
+  async recordTask(...args:Parameters<TargetedWatch['recordTask']>){
+    try{return await this.targeted.recordTask(...args);}
+    catch(error){this.diagnostics.report('task_transition',error);throw new ServiceUnavailableException('Modification non enregistrée : alertes temporairement indisponibles.');}
+  }
+  async recordGit(...args:Parameters<TargetedWatch['recordGit']>){
+    try{return await this.targeted.recordGit(...args);}
+    catch(error){this.diagnostics.report('git_transition',error);throw new ServiceUnavailableException('Activité Git non enregistrée : alertes temporairement indisponibles.');}
+  }
   private async exists(projectId:string){
     validId(projectId);
     const [p]=await (await this.storage.db).select({id:projects.id}).from(projects).where(eq(projects.id,projectId)).limit(1);
@@ -38,11 +49,4 @@ export class Alerts {
     if(!row)throw new NotFoundException('Alerte introuvable.');
     return row;
   }
-  async emit(projectId:string,kind:Flag,eventKey:string,title:string){
-    const db=await this.storage.db;
-    const [settings]=await db.select().from(watches).where(eq(watches.projectId,projectId)).limit(1);
-    if(!settings?.[kind])return;
-    await db.insert(alerts).values({projectId,kind,eventKey,title:title.slice(0,350)}).onConflictDoNothing();
-  }
 }
-
