@@ -64,6 +64,13 @@
       "when": 1796351768234,
       "tag": "0008_targeted_watches",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796352471686,
+      "tag": "0009_gitlab_repository_provider",
+      "breakpoints": true
     }
   ]
 }

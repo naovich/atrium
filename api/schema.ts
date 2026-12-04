@@ -3,6 +3,7 @@ import { boolean, check, index, integer, jsonb, pgEnum, pgSequence, pgTable, pri
 import { priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange, type MemorySnapshot } from '../shared/model';
 
 import type { ProjectReport } from '../shared/report';
+import type { RepositoryProvider } from '../shared/evidence';
 
 export const priority = pgEnum('priority', priorities);
 export const stage = pgEnum('task_stage', stages);
@@ -76,9 +77,11 @@ export const savedReports = pgTable('saved_reports', {
 
 export const repositories = pgTable('repositories', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
+  provider:text('provider').$type<RepositoryProvider>().default('github').notNull(),
   name:text('name').notNull(), branch:text('branch').notNull(), private:boolean('private').default(true).notNull(),
   lastSyncAt:timestamp('last_sync_at',{withTimezone:true}),
-},t=>[uniqueIndex('repo_project_name_unique').on(t.projectId,t.name),index('repo_name_idx').on(t.name)]);
+},t=>[uniqueIndex('repo_project_provider_name_unique').on(t.projectId,t.provider,t.name),index('repo_name_idx').on(t.name),
+  check('repo_provider_valid',sql`${t.provider} in ('github','gitlab')`)]);
 export const gitEvents = pgTable('git_events', {
   id:uuid('id').defaultRandom().primaryKey(), repoId:uuid('repo_id').notNull().references(()=>repositories.id,{onDelete:'cascade'}),
   sourceKey:text('source_key').notNull(), kind:text('kind').notNull(), title:text('title').notNull(), link:text('link').notNull(),

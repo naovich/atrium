@@ -130,3 +130,37 @@ Aucune notification externe ni livraison de rapport hors de l’application n’
 ### Tester sur un vrai PostgreSQL
 
 Le job CI **postgres-integration** lance exactement la même suite Playwright avec un PostgreSQL 17 jetable. Pour le reproduire, définir `ATRIUM_TEST_POSTGRES_URL` vers une **base dédiée vierge** avant `npm test` : les migrations et les données de test s’appliquent à cette base. Sans cette variable, l’exécution utilise PGlite. Pour éviter des conflits locaux, définir `ATRIUM_TEST_API_PORT` et `ATRIUM_TEST_WEB_PORT`.
+
+## Relier GitLab.com en lecture seule (ATR-802)
+
+Dans **Activité Git**, sélectionner **GitLab** et renseigner le chemin du projet
+tel que `groupe/sous-groupe/projet`, puis sa branche de référence. Lier le dépôt
+ne lance aucun appel externe ; **Synchroniser** lit les dix derniers commits de
+la branche, dix merge requests et dix pipelines récents du projet. Les
+merge requests et pipelines non accessibles sont signalés dans l’interface ;
+ne pas confondre un résultat partiel et un projet sans activité.
+
+Les données publiques peuvent être lues sans jeton. Pour un projet privé,
+configurer `GITLAB_READ_TOKEN` côté serveur, idéalement un jeton de projet
+`read_api` avec le rôle minimal nécessaire. Ne pas saisir le jeton dans le
+navigateur ni le versionner. Seul `https://gitlab.com` est utilisé : ni hôte
+personnalisable, ni redirection, ni écriture chez le fournisseur. Pas de webhook
+GitLab, d’alertes poussées GitLab, d’import des issues GitLab ni de serveur
+auto-hébergé dans ce lot.
+
+Le contrat `EvidenceSource` transforme les observations du fournisseur en
+`EvidenceObservation` (type, état, référence, URL canonique et date) avant
+l’enregistrement commun. Le dépôt est identifié par projet, fournisseur et
+chemin ; un événement est dédupliqué par dépôt et identifiant fournisseur.
+Une observation ne fait pas évoluer automatiquement le statut d’un ticket.
+Les appels historiques `/api/projects/:id/github` acceptent un champ facultatif
+`provider` ; son absence conserve GitHub pour les clients existants.
+
+Les tests isolés n’utilisent aucune clé réelle : `npm run build && npm run
+test:unit` (adaptateur, relance du sync et isolation GitHub/GitLab) et `npm test
+-- tests/gitlab.spec.ts` (sélection du fournisseur dans le navigateur).
+
+Références : [commits GitLab](https://docs.gitlab.com/api/commits/),
+[merge requests](https://docs.gitlab.com/api/merge_requests/),
+[pipelines](https://docs.gitlab.com/api/pipelines/) et
+[jetons de projet](https://docs.gitlab.com/api/project_access_tokens/).

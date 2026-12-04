@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { priorities, stages, stageLabels, type Access, type AlertFeed, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
+import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
 import { projectPath, readRoute, type View } from '../shared/navigation';
 import type { ProjectReport } from '../shared/report';
@@ -423,7 +424,7 @@ function App(){
     const form=e.currentTarget, values=new FormData(form);
     setGitBusy(true);setGitError('');setGitNotice('');
     try{
-      await api('/projects/'+projectId+'/github','POST',{name:str(values,'repo'),branch:str(values,'branch')||'main'});
+      await api('/projects/'+projectId+'/github','POST',{name:str(values,'repo'),branch:str(values,'branch')||'main',provider:str(values,'provider')||'github'});
       form.reset();setGitNotice('Dépôt relié. Lance une synchronisation pour importer son activité.');await loadGit(projectId);
     }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
   }
@@ -433,8 +434,12 @@ function App(){
     const projectId=workspace.project.id;
     setGitBusy(true);setGitError('');setGitNotice('');
     try{
-      const data=await api<{imported?:number;issueStatus?:'disabled'|'unavailable'|'synced'}>('/projects/'+projectId+'/github/'+repo.id+(action==='sync'?'/sync':''),action==='sync'?'POST':'DELETE');
-      setGitNotice(action==='sync'?((data.imported??0)+' événements lus.'+(data.issueStatus==='unavailable'?' Issues non synchronisées : vérifie la permission Issues en lecture sur GitHub.':data.issueStatus==='disabled'?' Issues désactivées sur ce dépôt.':' La timeline est à jour.')):'Dépôt délié.');await loadGit(projectId);
+      const data=await api<{imported?:number;issueStatus?:'disabled'|'unavailable'|'synced';unavailable?:string[]}>('/projects/'+projectId+'/github/'+repo.id+(action==='sync'?'/sync':''),action==='sync'?'POST':'DELETE');
+      const unavailable=data.unavailable?.map(feature=>feature==='pipelines'?'pipelines':'merge requests')??[];
+      const details=unavailable.length?' GitLab : accès indisponible pour '+unavailable.join(', ')+'.'
+        : data.issueStatus==='unavailable'?' Issues non synchronisées : vérifie la permission Issues en lecture sur GitHub.'
+        : data.issueStatus==='disabled'?' Issues désactivées sur ce dépôt.':' La timeline est à jour.';
+      setGitNotice(action==='sync'?((data.imported??0)+' événements lus.'+details):'Dépôt délié.');await loadGit(projectId);
     }catch(e){setGitError((e as Error).message);}finally{setGitBusy(false);}
   }
   async function moveGit(e:FormEvent<HTMLFormElement>,repo:Repository){
@@ -640,17 +645,18 @@ function App(){
         </>}
         {view==='git'&&workspace&&<>
           {githubConnection()}
-          <section className="panel" aria-labelledby="github-links"><h2 id="github-links">Dépôts GitHub</h2>
+          <section className="panel" aria-labelledby="github-links"><h2 id="github-links">Dépôts Git</h2>
             <p>Cette intégration est facultative. Elle ne modifie ni les dépôts ni les branches.</p>
             {owner&&<form className="actions repo-form" onSubmit={linkGit}>
-              <Field label="Dépôt GitHub (propriétaire/nom)" name="repo" required/>
+              <Select label="Source Git" name="provider" value="github">{repositoryProviders.map(provider=><option key={provider} value={provider}>{repositoryProviderLabels[provider]}</option>)}</Select>
+              <Field label="Dépôt (espace de noms/projet)" name="repo" required/>
               <Field label="Branche de référence" name="branch" value="main"/>
               <button type="submit" className="primary" disabled={gitBusy}>Relier le dépôt</button>
             </form>}
             {gitError&&<p role="alert" className="notice failure">{gitError}</p>}
             {gitNotice&&<p role="status">{gitNotice}</p>}
             {git?.repositories.map(repo=><div key={repo.id} className="repo-row">
-              <div><a className="text-button" href={'https://github.com/'+repo.name} target="_blank" rel="noreferrer">{repo.name}</a><p>{repo.branch} · {repo.lastSyncAt?'Dernière lecture : '+new Date(repo.lastSyncAt).toLocaleString('fr-FR'):'Pas encore synchronisé'}</p></div>
+              <div><a className="text-button" href={repositoryWebUrl(repo.provider,repo.name)} target="_blank" rel="noreferrer">{repo.name}</a><p>{repositoryProviderLabels[repo.provider]} · {repo.branch} · {repo.lastSyncAt?'Dernière lecture : '+new Date(repo.lastSyncAt).toLocaleString('fr-FR'):'Pas encore synchronisé'}</p></div>
               {owner&&<div className="actions"><button className="soft" onClick={()=>void gitAction(repo,'sync')} disabled={gitBusy}>Synchroniser</button><button className="text-button" onClick={()=>void gitAction(repo,'detach')} disabled={gitBusy}>Délier</button></div>}
               {owner&&workspace.children.some(p=>!p.archived)&&<form className="actions" onSubmit={e=>void moveGit(e,repo)}>
                 <label className="field">Déplacer vers un sous-projet<select name="targetProjectId" defaultValue="" required><option value="" disabled>Choisir un sous-projet</option>{workspace.children.filter(p=>!p.archived).map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select></label>
@@ -659,11 +665,11 @@ function App(){
             </div>)}
           </section>
           <GitDeliveryReport report={git?.delivery??[]}/>
-          <section className="panel" aria-labelledby="github-timeline"><h2 id="github-timeline">Chronologie GitHub</h2>
+          <section className="panel" aria-labelledby="github-timeline"><h2 id="github-timeline">Chronologie Git</h2>
             {!git?.events.length&&<p className="empty">Aucun événement importé.</p>}
             {git?.events.map(event=>{
               const repo=git.repositories.find(r=>r.id===event.repoId);
-              const states: Record<string,string>={pushed:'Commit poussé',open:'PR ouverte',draft:'PR en brouillon',closed:'Fermée sans fusion',merged:'Fusionnée',success:'Réussie',failure:'En échec',completed:'Terminée',queued:'En attente',in_progress:'En cours',cancelled:'Annulée',action_required:'Action requise'};
+              const states: Record<string,string>={pushed:'Commit poussé',open:repo?.provider==='gitlab'?'MR ouverte':'PR ouverte',draft:repo?.provider==='gitlab'?'MR en brouillon':'PR en brouillon',closed:'Fermée sans fusion',merged:'Fusionnée',success:'Réussie',failure:'En échec',completed:'Terminée',queued:'En attente',in_progress:'En cours',cancelled:'Annulée',action_required:'Action requise',skipped:'Ignorée',unknown:'État inconnu'};
               return <article className="repo-row" key={event.id}>
                 <div><a className="text-button" href={event.link} target="_blank" rel="noreferrer">{event.title}</a><p>{repo?.name} · {new Date(event.occurredAt).toLocaleString('fr-FR')}{event.ref?' · '+event.ref:''}</p></div>
                 <span className={'badge '+(event.status==='success'||event.status==='merged'?'success':event.status==='failure'||event.status==='closed'?'warning':'')}>{event.kind==='issue'?(event.status==='closed'?'Issue fermée':'Issue ouverte'):(states[event.status]??event.status)}</span>

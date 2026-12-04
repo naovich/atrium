@@ -1,3 +1,5 @@
+import type { EvidenceEvent, RepositoryProvider } from './evidence';
+
 export const stages = ['todo', 'doing', 'ai_review', 'done'] as const;
 export type Stage = typeof stages[number];
 export const stageLabels: Record<Stage,string> = { todo:'À faire', doing:'En cours', ai_review:'En revue IA', done:'Terminé' };
@@ -20,8 +22,8 @@ export type ProjectRef = Pick<Project,'id'|'name'|'archived'>;
 export interface Workspace { project:Project; parent:ProjectRef|null; children:ProjectRef[]; dependencies:ProjectRef[]; epics:Epic[]; tasks:Task[]; reviews:Review[]; memory:Memory[] }
 
 
-export interface Repository { id:string; projectId:string; name:string; branch:string; private:boolean; lastSyncAt:string|null }
-export interface GitEvent { id:string; repoId:string; kind:'commit'|'pull_request'|'ci'|'issue'; title:string; link:string; status:string; ref:string|null; occurredAt:string }
+export interface Repository { id:string; projectId:string; provider:RepositoryProvider; name:string; branch:string; private:boolean; lastSyncAt:string|null }
+export interface GitEvent extends EvidenceEvent { id:string; repoId:string }
 export interface GitActivity { repositories:Repository[]; events:GitEvent[]; delivery:import('./git-proof').GitTicketReport[] }
 export interface WatchSettings { taskBlocked:boolean; decisionNeeded:boolean; ciFailure:boolean }
 export interface Alert { id:string; kind:string; title:string; read:boolean; createdAt:string }

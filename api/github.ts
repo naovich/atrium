@@ -3,6 +3,8 @@ import type { RawBodyRequest } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import type { EvidenceObservation, EvidenceSnapshot } from './evidence-source';
+import { gitLabEvidence, gitLabRepoName } from './gitlab';
 import { AccessGuard } from './projects';
 import { gitEvents, projects, repositories, tasks } from './schema';
 import { Storage } from './storage';
@@ -15,9 +17,10 @@ const uuid=z.uuid();
 const repoName=z.string().trim().min(3).max(140).regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/).refine(v=>!['.','..'].includes(v.split('/')[1]));
 const branchInput=z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9_.\/-]+$/);
 const moveInput=z.strictObject({targetProjectId:uuid});
-const linkInput=z.strictObject({name:repoName,branch:branchInput.default('main')});
+const linkInput=z.strictObject({name:z.string(),provider:z.enum(['github','gitlab']).default('github'),branch:branchInput.default('main')});
 type Repo=typeof repositories.$inferSelect;
-type Event=Omit<typeof gitEvents.$inferInsert,'id'|'repoId'>;
+type Event=EvidenceObservation;
+type GitHubSnapshot=EvidenceSnapshot&{issueStatus:'disabled'|'unavailable'|'synced'};
 type ActorRequest={actor:{kind:'owner'|'assistant'},rawBody?:Buffer};
 const shape=z.looseObject({}).nullish().transform(x=>x??{});
 const obj=(value:unknown):Record<string,unknown>=>{const r=shape.safeParse(value);return r.success?r.data:{};};
@@ -97,10 +100,10 @@ export class GitHub {
   }
   async attach(id:string,body:unknown){
     await this.ensureProject(id);
-    const input=read(linkInput,body),name=input.name.toLowerCase();
+    const input=read(linkInput,body),name=read(input.provider==='gitlab'?gitLabRepoName:repoName,input.name).toLowerCase();
     const db=await this.storage.db;
-    const [row]=await db.insert(repositories).values({projectId:id,name,branch:input.branch}).onConflictDoUpdate({
-      target:[repositories.projectId,repositories.name],set:{branch:input.branch},
+    const [row]=await db.insert(repositories).values({projectId:id,name,provider:input.provider,branch:input.branch}).onConflictDoUpdate({
+      target:[repositories.projectId,repositories.provider,repositories.name],set:{branch:input.branch},
     }).returning();
     return row;
   }
@@ -118,7 +121,7 @@ export class GitHub {
       if(!target||target.parentId!==read(uuid,id).toLowerCase())throw new BadRequestException('Le dépôt ne peut être déplacé que vers un sous-projet direct.');
       const [repo]=await tx.select().from(repositories).where(and(eq(repositories.projectId,id),eq(repositories.id,read(uuid,repoId)))).for('update');
       if(!repo)throw new NotFoundException('Dépôt introuvable.');
-      const [duplicate]=await tx.select({id:repositories.id}).from(repositories).where(and(eq(repositories.projectId,target.id),eq(repositories.name,repo.name)));
+      const [duplicate]=await tx.select({id:repositories.id}).from(repositories).where(and(eq(repositories.projectId,target.id),eq(repositories.provider,repo.provider),eq(repositories.name,repo.name)));
       if(duplicate)throw new ConflictException('Ce dépôt est déjà lié au sous-projet.');
       const [moved]=await tx.update(repositories).set({projectId:target.id}).where(eq(repositories.id,repo.id)).returning();
       return moved;
@@ -131,6 +134,14 @@ export class GitHub {
   }
   async sync(id:string,repoId:string){
     const repo=await this.get(id,repoId);
+    const snapshot:EvidenceSnapshot&Partial<Pick<GitHubSnapshot,'issueStatus'>>=repo.provider==='gitlab'
+      ?await gitLabEvidence(process.env.GITLAB_READ_TOKEN?.trim()).read(repo)
+      :await this.readGitHub(repo);
+    const imported=await this.persist(repo,snapshot.events);
+    await (await this.storage.db).update(repositories).set({private:snapshot.private,lastSyncAt:new Date()}).where(eq(repositories.id,repo.id));
+    return {imported,...(snapshot.issueStatus?{issueStatus:snapshot.issueStatus}:{}),...(snapshot.unavailable?.length?{unavailable:snapshot.unavailable}:{})};
+  }
+  private async readGitHub(repo:Repo):Promise<GitHubSnapshot>{
     const token=await this.githubApp.tokenFor(repo.name);
     const name=repo.name.split('/').map(encodeURIComponent).join('/');
     const base='https://api.github.com/repos/'+name;
@@ -151,15 +162,14 @@ export class GitHub {
       request('/actions/runs?per_page=10'),
       meta.has_issues===false?Promise.resolve(null):request('/issues?per_page=20&state=all&sort=updated',true),
     ]);
-    const imported=await this.persist(repo,[
+    const events=[
       ...array(commits).map(x=>fromCommit(x,repo.name,repo.branch)),
       ...array(issues).map(x=>fromIssue(x,repo.name)),
       ...array(pulls).map(x=>fromPull(x,repo.name)),
       ...array(obj(runs).workflow_runs).map(x=>fromRun(x,repo.name,'workflow')),
-    ]);
-    await (await this.storage.db).update(repositories).set({private:meta.private!==false,lastSyncAt:new Date()}).where(eq(repositories.id,repo.id));
+    ];
     const issueStatus=meta.has_issues===false?'disabled':issues===null?'unavailable':'synced';
-    return {imported,issueStatus};
+    return {private:meta.private!==false,events:events.flatMap(event=>event?[event]:[]),issueStatus};
   }
   private async saveRun(sub:Repo,run:Event|null){
     const count=await this.persist(sub,[run]);
@@ -181,7 +191,7 @@ export class GitHub {
     const repo=repoName.safeParse(obj(payload.repository).full_name);
     if(!repo.success)return {processed:0};
     const name=repo.data.toLowerCase();
-    const subscriptions=await (await this.storage.db).select().from(repositories).where(eq(repositories.name,name));
+    const subscriptions=await (await this.storage.db).select().from(repositories).where(and(eq(repositories.provider,'github'),eq(repositories.name,name)));
     let processed=0;
     for(const sub of subscriptions){
       if(event==='push'&&payload.ref==='refs/heads/'+sub.branch) {
@@ -204,7 +214,7 @@ export class GitHub {
 @UseGuards(AccessGuard)
 export class GitHubController{
   constructor(private readonly github:GitHub){}
-  private owner(req:ActorRequest){if(req.actor.kind!=='owner')throw new ForbiddenException('Cette opération GitHub est réservée au propriétaire.');}
+  private owner(req:ActorRequest){if(req.actor.kind!=='owner')throw new ForbiddenException('Cette opération Git est réservée au propriétaire.');}
   @Get() list(@Param('projectId') id:string){return this.github.list(id);}
   @Post() attach(@Req() req:ActorRequest,@Param('projectId') id:string,@Body() data:unknown){this.owner(req);return this.github.attach(id,data);}
   @Post(':repoId/sync') sync(@Req() req:ActorRequest,@Param('projectId') id:string,@Param('repoId') repoId:string){this.owner(req);return this.github.sync(id,repoId);}

@@ -1,15 +1,17 @@
+import { repositoryOrigins, repositoryWebUrl, type RepositoryProvider } from './evidence';
 import type { GitEvent, Repository, Task } from './model';
 
 export type ProofKind='commit'|'pull_request'|'ci'|'test'|'preview';
-export type GitEvidence={kind:ProofKind; title:string; link:string; status:string; repository:string|null; branch:string|null};
+export type GitEvidence={kind:ProofKind; title:string; link:string; status:string; repository:string|null; provider?:RepositoryProvider; branch:string|null};
 export type GitTicketReport={taskId:string;code:string;title:string;proofs:GitEvidence[];nextAction:string|null};
 
 export function gitEvidenceLabel(proof:GitEvidence):string{
   switch(proof.kind){
     case 'commit':return proof.branch?'Commit observé sur '+proof.branch:'Commit lié (branche non vérifiée)';
-    case 'pull_request':return ({
-      closed:'PR fermée sans fusion',merged:'PR fusionnée',open:'PR ouverte',draft:'PR en brouillon',
-    } as Record<string,string>)[proof.status]??'PR liée (état non vérifié)';
+    case 'pull_request':{
+      const kind=proof.provider==='gitlab'?'MR':'PR';
+      return ({closed:kind+' fermée sans fusion',merged:kind+' fusionnée',open:kind+' ouverte',draft:kind+' en brouillon'} as Record<string,string>)[proof.status]??kind+' liée (état non vérifié)';
+    }
     case 'ci':return ({
       failure:'CI en échec',success:'CI réussie',queued:'CI en attente',in_progress:'CI en cours',
       cancelled:'CI annulée',timed_out:'CI hors délai',action_required:'CI : action requise',
@@ -26,20 +28,29 @@ function evidenceUrl(raw:string):string|null{
     return url.protocol==='https:'&&!url.username&&!url.password?url.href:null;
   }catch{return null;}
 }
-const onlyGitHub=/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull\/\d+|commit\/[\da-f]{7,64}(?:\/checks)?|actions\/runs\/\d+)(?=\?|#|$)/i;
-function gitLink(raw:string):{link:string;kind:ProofKind}|null{
+type ProofLink={link:string;kind:ProofKind;provider:RepositoryProvider;repository:string};
+function gitLink(raw:string):ProofLink|null{
   const safe=evidenceUrl(raw);if(!safe)return null;
-  const rawMatch=safe.match(onlyGitHub)?.[0];if(!rawMatch)return null;
-  const url=new URL(rawMatch);
-  const match=url.pathname.match(/^\/([\w.-]+\/[\w.-]+)\/(.+)$/)!;
-  const path=match[2];
-  return {link:'https://github.com/'+match[1].toLowerCase()+'/'+path,kind:path.startsWith('pull/')?'pull_request':path.startsWith('actions/')||path.endsWith('/checks')?'ci':'commit'};
+  const url=new URL(safe);
+  const provider=url.origin===repositoryOrigins.github?'github':url.origin===repositoryOrigins.gitlab?'gitlab':null;
+  if(!provider)return null;
+  const match=provider==='github'
+    ? url.pathname.match(/^\/([\w.-]+\/[\w.-]+)\/(pull\/\d+|commit\/[\da-f]{7,64}(?:\/checks)?|actions\/runs\/\d+)$/i)
+    : url.pathname.match(/^\/([\w.-]+(?:\/[\w.-]+)+)\/-\/(merge_requests\/\d+|commit\/[\da-f]{40,64}|pipelines\/\d+)$/i);
+  if(!match)return null;
+  const repository=match[1].toLowerCase(),path=match[2];
+  const kind=path.startsWith('pull/')||path.startsWith('merge_requests/')?'pull_request'
+    : path.startsWith('actions/')||path.startsWith('pipelines/')||path.endsWith('/checks')?'ci':'commit';
+  return {link:repositoryWebUrl(provider,repository)+(provider==='gitlab'? '/-/':'/')+path,kind,provider,repository};
 }
 const blockingCi=new Set(['failure','timed_out','action_required']);
 
-export function gitProofReport(tasks:Pick<Task,'id'|'code'|'name'|'evidence'>[],repos:Pick<Repository,'id'|'name'|'branch'>[],events:GitEvent[]):GitTicketReport[]{
+export function gitProofReport(tasks:Pick<Task,'id'|'code'|'name'|'evidence'>[],repos:Pick<Repository,'id'|'name'|'branch'|'provider'>[],events:GitEvent[]):GitTicketReport[]{
   const repositories=new Map(repos.map(r=>[r.id,r]));
-  const known=events.filter(e=>e.kind!=='issue'&&repositories.has(e.repoId)&&gitLink(e.link));
+  const known=events.flatMap(event=>{
+    const repo=repositories.get(event.repoId),link=gitLink(event.link);
+    return repo&&link&&repo.provider===link.provider&&repo.name.toLowerCase()===link.repository&&event.kind===link.kind?[{event,link,repo}]:[];
+  });
   const result:GitTicketReport[]=[];
   for(const task of tasks){
     const proofs=new Map<string,GitEvidence>();
@@ -58,9 +69,7 @@ export function gitProofReport(tasks:Pick<Task,'id'|'code'|'name'|'evidence'>[],
     }
     const code=task.code.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
     const exact=new RegExp('(?:^|[^A-Z0-9_-])'+code+'(?=$|[^A-Z0-9_-])','i');
-    for(const event of known){
-      const repo=repositories.get(event.repoId)!;
-      const link=gitLink(event.link)!;
+    for(const {event,link,repo} of known){
       if(!explicit.has(link.link)&&!(event.kind!=='ci'&&exact.test(event.title)))continue;
       proofs.set(link.link,{...link,title:event.title,status:event.status,repository:repo.name,
         branch:event.kind==='commit'&&event.ref===repo.branch?repo.branch:null});
