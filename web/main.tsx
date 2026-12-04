@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { priorities, stages, stageLabels, type AlertFeed, type Epic, type GitActivity, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
+import { priorities, stages, stageLabels, type AlertFeed, type Epic, type GitActivity, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
 import { taskCaption } from '../shared/task-code';
 import { projectPath, readRoute, type View } from '../shared/navigation';
 import './theme.css';
@@ -147,10 +147,34 @@ function Dialog({editor,workspace,projects,close,submit,error,busy}:{editor:Edit
   </dialog>;
 }
 
+const portfolioFilters=['all','active','archived','blocked','decision'] as const;
+type PortfolioFilter=typeof portfolioFilters[number];
+const portfolioFilterLabels:Record<PortfolioFilter,string>={all:'Tous',active:'Actifs',archived:'Archivés',blocked:'Avec blocages',decision:'Avec décisions attendues'};
+const searchKey=(s:string)=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+function projectMatches(p:PortfolioProject,filter:PortfolioFilter){
+  switch(filter){
+    case 'active':return !p.archived;
+    case 'archived':return p.archived;
+    case 'blocked':return p.blockedCount>0;
+    case 'decision':return p.decisionCount>0;
+    default:return true;
+  }
+}
+function UsefulLinks({value}:{value:string}){
+  return <p className="preserve project-links">{value.split(/(https?:\/\/[^\s<>"']+)/i).map((part,i)=>{
+    if(i%2!==1)return part;
+    try{
+      const url=new URL(part);
+      if(!['http:','https:'].includes(url.protocol)||url.username||url.password)return part;
+      return <a key={i} href={url.href} target="_blank" rel="noopener noreferrer">{part}</a>;
+    }catch{return part;}
+  })}</p>;
+}
+
 function App(){
   const [booting,setBooting]=useState(true),[local,setLocal]=useState(false);
   const [connection,setConnection]=useState<GithubConnection|null>(null),[connectionError,setConnectionError]=useState(''),[connectionBusy,setConnectionBusy]=useState(false);
-  const [key,setKey]=useState(''), [projects,setProjects]=useState<Project[]>([]), [loadedWorkspace,setWorkspace]=useState<Workspace|null>(null);
+  const [key,setKey]=useState(''), [projects,setProjects]=useState<PortfolioProject[]>([]), [loadedWorkspace,setWorkspace]=useState<Workspace|null>(null);
   const draggedTask=useRef<string|null>(null);
   const [dropTarget,setDropTarget]=useState<Stage|null>(null),[movingTask,setMovingTask]=useState<string|null>(null);
   const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
@@ -158,7 +182,7 @@ function App(){
   const ready=local||!!key;
   const workspace=loadedWorkspace?.project.id===projectId?loadedWorkspace:null;
   const [error,setError]=useState(''),[editError,setEditError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
-  const [search,setSearch]=useState(''),[epicFilter,setEpicFilter]=useState('all'), [theme,setTheme]=useState(()=>localStorage.getItem('atrium-theme')==='light'?'light':'dark');
+  const [search,setSearch]=useState(''),[portfolioFilter,setPortfolioFilter]=useState<PortfolioFilter>('all'),[epicFilter,setEpicFilter]=useState('all'), [theme,setTheme]=useState(()=>localStorage.getItem('atrium-theme')==='light'?'light':'dark');
   const [alerts,setAlerts]=useState<AlertFeed|null>(null),[alertError,setAlertError]=useState(''),[alertBusy,setAlertBusy]=useState(false),[alertNotice,setAlertNotice]=useState('');
   const [git,setGit]=useState<GitActivity|null>(null),[gitBusy,setGitBusy]=useState(false),[gitError,setGitError]=useState(''),[gitNotice,setGitNotice]=useState('');
   const [report,setReport]=useState<{completed:{title:string;proof:string}[];blocked:{title:string;proof:string}[];needsDecision:{title:string;proof:string}[]}|null>(null);
@@ -181,7 +205,7 @@ function App(){
         isLocal=session.local;
         if(!isLocal)return;
         setLocal(true);
-        setProjects(await api<Project[]>('/projects'));
+        setProjects(await api<PortfolioProject[]>('/projects'));
         await refreshConnection();
         const marker=new URLSearchParams(location.search).get('github');
         if(marker==='error')setConnectionError('GitHub n’a pas pu enregistrer l’application. Réessaie depuis Atrium.');
@@ -220,7 +244,7 @@ function App(){
   async function login(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); const value=str(new FormData(e.currentTarget),'key');
     setLoading(true);setError('');
-    try{setProjects(await api<Project[]>('/projects','GET',undefined,value));setKey(value);}catch(e){setError((e as Error).message);}finally{setLoading(false);}
+    try{setProjects(await api<PortfolioProject[]>('/projects','GET',undefined,value));setKey(value);}catch(e){setError((e as Error).message);}finally{setLoading(false);}
   }
   function updateRoute(pathname:string){
     setRoute(readRoute(pathname));setError('');setEditor(null);setReport(null);
@@ -258,6 +282,16 @@ function App(){
     else void loadAlerts(projectId,controller.signal);
     return ()=>controller.abort();
   },[view,projectId,ready,key]);
+  useEffect(()=>{
+    if(!ready||projectId||!loadedWorkspace)return;
+    const controller=new AbortController();
+    setLoading(true);
+    api<PortfolioProject[]>('/projects','GET',undefined,key,controller.signal)
+      .then(rows=>{if(!controller.signal.aborted)setProjects(rows);})
+      .catch(e=>{if(!controller.signal.aborted)setError((e as Error).message);})
+      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    return ()=>controller.abort();
+  },[projectId,ready,key]);
   function edit(value:Editor){setEditError('');setEditor(value);}
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); if(!editor||busy)return;
@@ -282,12 +316,15 @@ function App(){
     setEditor(null);setBusy(false);setReport(null);
     try{
       if(editor.kind==='project'){
-        setProjects(await api<Project[]>('/projects'));
+        setProjects(await api<PortfolioProject[]>('/projects'));
         if(saved.id===projectId)setWorkspace(await api<Workspace>('/projects/'+saved.id));
         navigate(projectPath(saved.id));
       }else if(workspace){setWorkspace(await api<Workspace>('/projects/'+workspace.project.id));}
     }catch{setError('Modification enregistrée. Le rechargement de la vue a échoué.');}
   }
+  const query=searchKey(search.trim());
+  const shownProjects=projects.filter(p=>projectMatches(p,portfolioFilter)
+    &&(query?searchKey(p.name).includes(query):portfolioFilter!=='all'||!p.parentId));
   const done=workspace?.tasks.filter(t=>t.status==='done').length??0;
   const blocked=workspace?.tasks.filter(t=>t.blocked).length??0;
   const relevant=workspace?.tasks.filter(t=>epicFilter==='all'||(t.epicId??'none')===epicFilter)??[];
@@ -366,7 +403,7 @@ function App(){
     if(!workspace)return;setError('');
     try{
       const updated=await api<Project>('/projects/'+workspace.project.id,'PATCH',{archived:!workspace.project.archived});
-      setWorkspace({...workspace,project:updated});setProjects(p=>p.map(x=>x.id===updated.id?updated:x));
+      setWorkspace({...workspace,project:updated});setProjects(p=>p.map(x=>x.id===updated.id?{...x,...updated}:x));
     }catch(e){setError((e as Error).message);}
   }
   async function moveTask(task:Task,status:Stage){
@@ -435,12 +472,25 @@ function App(){
         {view==='portfolio'&&<>
           {githubConnection()}
           <div className="metrics"><section className="panel"><span>Projets principaux actifs</span><strong>{projects.filter(p=>!p.archived&&!p.parentId).length}</strong></section><section className="panel"><span>Archivés</span><strong>{projects.filter(p=>p.archived).length}</strong></section></div>
-          <section className="panel"><div className="section-head"><h2>Projets</h2><label className="field"><span className="sr-only">Rechercher un projet</span><input aria-label="Rechercher un projet" placeholder="Rechercher…" value={search} onChange={e=>setSearch(e.target.value)}/></label></div>
-          {projects.length===0?<p className="empty">Aucun projet. Crée le premier, sans connexion Git requise.</p>:projects.filter(p=>search.trim()?p.name.toLowerCase().includes(search.trim().toLowerCase()):!p.parentId).map(p=><a className="project-row" key={p.id} href={projectPath(p.id)} onClick={follow}><span className="project-icon" aria-hidden="true">◇</span><span><strong>{p.name}</strong><small>{p.archived?'Archivé':p.parentId?'Sous-projet':'Actif'}</small></span><span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span></a>)}</section>
+          <section className="panel"><div className="section-head"><h2>Projets</h2><div className="actions portfolio-filters">
+            <label className="field">Rechercher un projet<input placeholder="Rechercher…" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+            <label className="field">Filtrer les projets<select value={portfolioFilter} onChange={e=>setPortfolioFilter(e.target.value as PortfolioFilter)}>
+              {portfolioFilters.map(filter=><option key={filter} value={filter}>{portfolioFilterLabels[filter]}</option>)}
+            </select></label>
+          </div></div>
+          {shownProjects.length===0?<p className="empty" role="status">{projects.length?'Aucun projet ne correspond à ces filtres.':'Aucun projet. Crée le premier, sans connexion Git requise.'}</p>:shownProjects.map(p=>
+            <a className="project-row" key={p.id} href={projectPath(p.id)} onClick={follow}>
+              <span className="project-icon" aria-hidden="true">◇</span><span><strong>{p.name}</strong><small>{p.archived?'Archivé':p.parentId?'Sous-projet':'Actif'}</small>
+              {(p.blockedCount>0||p.decisionCount>0)&&<span className="tags project-flags">
+                {p.blockedCount>0&&<span className="badge warning">Blocages : {p.blockedCount}</span>}
+                {p.decisionCount>0&&<span className="badge review">Décisions attendues : {p.decisionCount}</span>}
+              </span>}</span>
+              <span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span>
+            </a>)}</section>
         </>}
         {view==='project'&&workspace&&<>
+          <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><UsefulLinks value={workspace.project.links}/></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button></section></div>
           <div className="metrics"><section className="panel"><span>Tâches terminées</span><strong>{done} / {workspace.tasks.length}</strong></section><section className="panel"><span>Bloquées</span><strong>{blocked}</strong></section></div>
-          <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><p className="preserve">{workspace.project.links}</p></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button></section></div>
           {report&&<section className="panel report"><h2>Compte rendu</h2>{([['Terminé',report.completed],['Bloqué',report.blocked],['À valider',report.needsDecision]] as const).map(([label,rows])=><div key={label}><h3>{label}</h3>{rows.length?rows.map(t=><p key={t.title}>{t.title}{t.proof?' · '+t.proof:''}</p>):<p>Aucun élément.</p>}</div>)}</section>}
           <div className="split">
             <section className="panel" aria-labelledby="subprojects-title">

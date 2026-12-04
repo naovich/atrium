@@ -130,3 +130,7 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
 .task-code { @apply flex items-center flex-wrap gap-2 text-sm; }
 .task-code code { @apply text-accent bg-canvas rounded-control px-2 py-1 font-semibold; user-select:all; }
 .task-code-notice { @apply text-xs text-muted; }
+
+.portfolio-filters { align-items:end; }
+.project-flags { margin-top:.3rem; }
+.project-links a { color:var(--ui-accent); text-decoration:underline; text-underline-offset:.2em; }

@@ -131,8 +131,15 @@ export class AtriumController {
     }
   }
   @Get() async list(@Req() req:AtriumRequest) {
-    const rows=await (await this.db).select().from(projects).where(req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds)).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
-    return rows.map(p=>({...p,parentId:p.parentId&&allowed(req.actor,p.parentId)?p.parentId:null}));
+    const db=await this.db;
+    const visible=req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds);
+    const rows=await db.select({
+      project:projects,
+      blockedCount:sql<number>`count(${tasks.id}) filter (where ${tasks.blocked})`.mapWith(Number),
+      decisionCount:sql<number>`count(${tasks.id}) filter (where ${tasks.needsDecision})`.mapWith(Number),
+    }).from(projects).leftJoin(tasks,and(eq(tasks.projectId,projects.id),sql`${tasks.status} <> 'done'`))
+      .where(visible).groupBy(projects.id).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
+    return rows.map(({project:p,...counts})=>({...p,...counts,parentId:p.parentId&&allowed(req.actor,p.parentId)?p.parentId:null}));
   }
   @Post() async create(@Body() body:unknown) {
     const input=parse(projectInput,body),id=randomUUID(),db=await this.db;
