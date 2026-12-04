@@ -1,4 +1,4 @@
-import { BadGatewayException } from '@nestjs/common';
+import { BadGatewayException, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import { repositoryOrigins, repositoryWebUrl } from '../shared/evidence';
 import type { EvidenceObservation, EvidenceSource } from './evidence-source';
@@ -60,33 +60,49 @@ function run(p:Record<string,unknown>,base:string):EvidenceObservation|null{
 
 const projectMeta=z.object({visibility:z.enum(['public','internal','private'])});
 const inaccessible=Symbol('optional feature unavailable');
-export function gitLabEvidence(token?:string,fetcher:typeof fetch=fetch):EvidenceSource {
+type AuxiliaryFeed='merge_requests'|'pipelines';
+type Diagnostic={event:'gitlab_partial_sync';feed:AuxiliaryFeed;category:'http'|'timeout'|'transport'|'invalid_response';status?:number};
+const logger=new Logger('GitLabEvidence');
+export function gitLabEvidence(token?:string,fetcher:typeof fetch=fetch,warn:(event:Diagnostic)=>void=event=>logger.warn(event)):EvidenceSource {
   const headers:Record<string,string>={Accept:'application/json','User-Agent':'Atrium'};
   if(token)headers['PRIVATE-TOKEN']=token;
   return {async read(scope){
     const name=gitLabRepoName.parse(scope.name);
     const api=repositoryOrigins.gitlab+'/api/v4/projects/'+encodeURIComponent(name);
     const site=repositoryWebUrl('gitlab',name);
-    async function request(path:string,params:Record<string,string>={},optional=false){
+    async function request(path:string,params:Record<string,string>={},optional?:AuxiliaryFeed){
       const url=new URL(api+path);
       for(const [key,value] of Object.entries(params))url.searchParams.set(key,value);
+      const signal=AbortSignal.timeout(7000);
+      let response:Response;
       try{
-        const response=await fetcher(url,{method:'GET',headers,signal:AbortSignal.timeout(7000),redirect:'error'});
-        if(!response.ok)throw new Error('HTTP '+response.status);
-        return await response.json() as unknown;
+        response=await fetcher(url,{method:'GET',headers,signal,redirect:'error'});
       }catch(error){
-        // MR and CI endpoints may be disabled, rate limited or intermittent even
-        // when repository/commit reads work. Do not lose valid observations.
-        if(optional)return inaccessible;
-        throw error;
+        if(!optional)throw error;
+        warn({event:'gitlab_partial_sync',feed:optional,category:signal.aborted||error instanceof Error&&error.name==='TimeoutError'?'timeout':'transport'});
+        return inaccessible;
+      }
+      if(!response.ok){
+        if(!optional)throw new Error('HTTP '+response.status);
+        warn({event:'gitlab_partial_sync',feed:optional,category:'http',status:response.status});
+        return inaccessible;
+      }
+      try{
+        const data:unknown=await response.json();
+        if(optional&&!Array.isArray(data))throw new Error('Invalid collection');
+        return data;
+      }catch(error){
+        if(!optional)throw error;
+        warn({event:'gitlab_partial_sync',feed:optional,category:'invalid_response'});
+        return inaccessible;
       }
     }
     try{
       const meta=projectMeta.parse(await request(''));
       const [commits,pulls,pipelines]=await Promise.all([
         request('/repository/commits',{per_page:'10',ref_name:scope.branch}),
-        request('/merge_requests',{per_page:'10',scope:'all',state:'all',order_by:'updated_at',sort:'desc'},true),
-        request('/pipelines',{per_page:'10',order_by:'updated_at',sort:'desc'},true),
+        request('/merge_requests',{per_page:'10',scope:'all',state:'all',order_by:'updated_at',sort:'desc'},'merge_requests'),
+        request('/pipelines',{per_page:'10',order_by:'updated_at',sort:'desc'},'pipelines'),
       ]);
       const unavailable:('merge_requests'|'pipelines')[]=[];
       if(pulls===inaccessible)unavailable.push('merge_requests');

@@ -168,3 +168,22 @@ test('a GitLab auxiliary timeout preserves commits and merge requests without re
   });
   await assert.rejects(essential.read({name,branch}),error=>error.getStatus()===502);
 });
+
+test('invalid optional GitLab data records a sanitized diagnostic and preserves available commits', async () => {
+  const warnings=[];
+  const sha='b'.repeat(40);
+  const adapter=gitLabEvidence(undefined,async (input)=>{
+    const path=new URL(input).pathname;
+    if(path.endsWith('/pipelines'))return new Response('untrusted invalid payload');
+    if(path.endsWith('/merge_requests'))return Response.json({error:'untrusted non-array payload'});
+    if(path.endsWith('/repository/commits'))return Response.json([{id:sha,title:'Fixture',committed_date:'2026-12-04T00:00:00Z'}]);
+    return Response.json({visibility:'public'});
+  },warning=>warnings.push(warning));
+  const result=await adapter.read({name:'group/project',branch:'main'});
+  assert.deepEqual(result.unavailable,['merge_requests','pipelines']);
+  assert.deepEqual(result.events.map(event=>event.kind),['commit']);
+  assert.deepEqual(warnings.sort((a,b)=>a.feed.localeCompare(b.feed)),[
+    {event:'gitlab_partial_sync',feed:'merge_requests',category:'invalid_response'},
+    {event:'gitlab_partial_sync',feed:'pipelines',category:'invalid_response'},
+  ]);
+});
