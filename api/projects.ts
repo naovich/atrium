@@ -1,6 +1,6 @@
 import { BadRequestException, Body, CanActivate, ConflictException, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Query, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { priorities, stages, type TaskChange, type TaskAuditSource } from '../shared/model';
 import { importedTaskCode } from '../shared/task-code';
@@ -17,6 +17,11 @@ const projectInput = z.strictObject({ name:title, description:details.min(1), ne
 const dependencyInput = z.strictObject({ dependencyId:uuid });
 const refFields={id:projects.id,name:projects.name,archived:projects.archived};
 const epicInput = z.strictObject({ name:title, goal:details.optional(), criteria:details.optional(), priority:z.enum(priorities).optional() });
+const epicCompletion=z.discriminatedUnion('closed',[
+  z.strictObject({closed:z.literal(true),evidence:details.min(1)}),
+  z.strictObject({closed:z.literal(false)}),
+]);
+const taskOrder=z.strictObject({neighborId:uuid,direction:z.enum(['up','down'])});
 const taskInput = z.strictObject({
   name:title, epicId:uuid.nullable().optional(), description:details.optional(), criteria:details.optional(), evidence:details.optional(),
   nextAction:details.optional(), status:z.enum(stages).optional(), priority:z.enum(priorities).optional(), assignee:short.optional(),
@@ -84,6 +89,8 @@ export class AccessGuard implements CanActivate {
   }
 }
 
+type ProjectTransaction=Parameters<Parameters<Awaited<Storage['db']>['transaction']>[0]>[0];
+
 @Controller('projects')
 @UseGuards(AccessGuard)
 export class AtriumController {
@@ -106,6 +113,16 @@ export class AtriumController {
       .where(and(eq(epics.id,id),eq(epics.projectId,projectId))).limit(1);
     if (!epic) throw new BadRequestException('Cet epic ne fait pas partie du projet.');
   }
+  private async lockBacklog(tx:ProjectTransaction,id:string){
+    const [row]=await tx.select({id:projects.id}).from(projects).where(eq(projects.id,id)).for('update');
+    if(!row)throw new NotFoundException('Projet introuvable.');
+  }
+
+  private async reopenEpicFor(tx:ProjectTransaction,projectId:string,epicId:string|null|undefined,status?:string){
+    if(!epicId||status==='done')return;
+    await tx.update(epics).set({closedAt:null,completionEvidence:''}).where(and(eq(epics.id,epicId),eq(epics.projectId,projectId),isNotNull(epics.closedAt)));
+  }
+
   private checkDone(task:{status?:string;criteria?:string;evidence?:string;blocked?:boolean;needsDecision?:boolean}) {
     if (task.status==='done' && (!task.criteria?.trim() || !task.evidence?.trim() || task.blocked || task.needsDecision)) {
       throw new BadRequestException('Pour terminer la tâche, indique ses critères et une preuve de validation, puis lève tout blocage ou décision en attente.');
@@ -185,7 +202,7 @@ export class AtriumController {
     const parentId=project.parentId&&allowed(req.actor,project.parentId)?project.parentId:null;
     const [epicRows,taskRows,memory,parentRows,children,dependencies]=await Promise.all([
       db.select().from(epics).where(eq(epics.projectId,id)).orderBy(asc(epics.createdAt),asc(epics.id)),
-      db.select().from(tasks).where(eq(tasks.projectId,id)).orderBy(asc(tasks.createdAt),asc(tasks.id)),
+      db.select().from(tasks).where(eq(tasks.projectId,id)).orderBy(asc(tasks.sortOrder),asc(tasks.id)),
       db.select().from(projectMemory).where(eq(projectMemory.projectId,id)).orderBy(desc(projectMemory.createdAt)),
       parentId?db.select(refFields).from(projects).where(eq(projects.id,parentId)):[],
       db.select(refFields).from(projects).where(and(eq(projects.parentId,id),visible)).orderBy(asc(projects.name)),
@@ -212,17 +229,41 @@ export class AtriumController {
     return saved;
   }
   @Patch(':projectId/epics/:epicId') async updateEpic(@Param('projectId') id:string,@Param('epicId') epicId:string,@Body() body:unknown) {
-    await this.loadProject(id); await this.checkEpic(id,parse(uuid,epicId));
+    await this.loadProject(id);
     const input=parse(epicInput.partial(),body);
     if (!Object.keys(input).length) throw new BadRequestException('Aucune modification.');
-    const [saved]=await (await this.db).update(epics).set(input).where(and(eq(epics.id,epicId),eq(epics.projectId,id))).returning();
-    return saved;
+    const where=and(eq(epics.id,parse(uuid,epicId)),eq(epics.projectId,id));
+    return (await this.db).transaction(async tx=>{
+      await this.lockBacklog(tx,id);
+      const [current]=await tx.select().from(epics).where(where);
+      if(!current)throw new NotFoundException('Epic introuvable.');
+      if(current.closedAt&&input.criteria!==undefined&&input.criteria!==current.criteria)throw new ConflictException('Rouvre l’épic avant de changer ses critères de fin.');
+      const [saved]=await tx.update(epics).set(input).where(where).returning();
+      return saved;
+    });
+  }
+  @Patch(':projectId/epics/:epicId/completion') async completeEpic(@Param('projectId') id:string,@Param('epicId') epicId:string,@Body() body:unknown){
+    await this.loadProject(id);
+    const input=parse(epicCompletion,body),where=and(eq(epics.id,parse(uuid,epicId)),eq(epics.projectId,id));
+    return (await this.db).transaction(async tx=>{
+      await this.lockBacklog(tx,id);
+      const [current]=await tx.select().from(epics).where(where);
+      if(!current)throw new NotFoundException('Epic introuvable.');
+      if(input.closed){
+        if(!current.criteria.trim())throw new BadRequestException('Renseigne les critères de fin de l’épic avant de le terminer.');
+        const [open]=await tx.select({id:tasks.id}).from(tasks).where(and(eq(tasks.projectId,id),eq(tasks.epicId,current.id),ne(tasks.status,'done'))).limit(1);
+        if(open)throw new ConflictException('Termine les tâches de l’épic avant de clôturer ses critères.');
+      }
+      const [saved]=await tx.update(epics).set(input.closed?{closedAt:current.closedAt??new Date(),completionEvidence:input.evidence}:{closedAt:null,completionEvidence:''}).where(where).returning();
+      return saved;
+    });
   }
   @Post(':projectId/tasks') async createTask(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
     const data=parse(taskInput,body),db=await this.db;
     await this.checkEpic(id,data.epicId); this.checkDone(data);
     const saved=await db.transaction(async tx=>{
+      await this.lockBacklog(tx,id);
       const code=importedTaskCode(data.name);
       const values={...data,projectId:id};
       const [preserved]=code
@@ -230,6 +271,7 @@ export class AtriumController {
         : [];
       const row=preserved ?? (await tx.insert(tasks).values(values).returning())[0];
       if(!row)throw new Error('Task insertion did not return a row.');
+      await this.reopenEpicFor(tx,id,row.epicId,row.status);
       const keys=[...new Set<keyof typeof data>([...(Object.keys(data) as (keyof typeof data)[]),'status'])];
       await tx.insert(taskAudit).values({taskId:row.id,kind:'created',...auditFields(req.actor),changes:changesOf({},row,keys)});
       return row;
@@ -243,18 +285,44 @@ export class AtriumController {
     if (!Object.keys(data).length) throw new BadRequestException('Aucune modification.');
     await this.checkEpic(id,data.epicId);
     const {saved,current}=await db.transaction(async tx=>{
+      await this.lockBacklog(tx,id);
       const [current]=await tx.select().from(tasks).where(where).for('update');
       if(!current)throw new NotFoundException('Tâche introuvable.');
       if(expectedStatus&&current.status!==expectedStatus)throw new ConflictException('Le statut a changé entre-temps. Le tableau va être actualisé.');
       this.checkDone({...current,...data});
       if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return {saved:current,current};
-      const [saved]=await tx.update(tasks).set(data).where(where).returning();
+      const movingEpic=data.epicId!==undefined&&data.epicId!==current.epicId;
+      const [saved]=await tx.update(tasks).set({...data,...(movingEpic?{sortOrder:sql`nextval('task_order_seq')`}:{})}).where(where).returning();
+      await this.reopenEpicFor(tx,id,saved.epicId,saved.status);
       const changes=changesOf(current,saved,Object.keys(data) as (keyof typeof data)[]);
       await tx.insert(taskAudit).values({taskId:saved.id,kind:'updated',...auditFields(req.actor),changes});
       return {saved,current};
     });
     await this.alertOnTask(saved,current);
     return saved;
+  }
+  @Patch(':projectId/tasks/:taskId/order') async reorderTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest){
+    await this.loadProject(id);
+    const {neighborId,direction}=parse(taskOrder,body),target=parse(uuid,taskId);
+    return (await this.db).transaction(async tx=>{
+      await this.lockBacklog(tx,id);
+      const scope=eq(tasks.projectId,id);
+      const [current]=await tx.select().from(tasks).where(and(scope,eq(tasks.id,target)));
+      if(!current)throw new NotFoundException('Tâche introuvable.');
+      const sibling=current.epicId?eq(tasks.epicId,current.epicId):isNull(tasks.epicId);
+      const comparison=direction==='up'?sql`${tasks.sortOrder} < ${current.sortOrder}`:sql`${tasks.sortOrder} > ${current.sortOrder}`;
+      const sort=direction==='up'?desc:asc;
+      const [neighbor]=await tx.select().from(tasks).where(and(scope,sibling,comparison))
+        .orderBy(sort(tasks.sortOrder)).limit(1);
+      if(neighbor?.id!==neighborId)throw new ConflictException('L’ordre a changé entre-temps. Actualise le backlog.');
+      const swap=async (a:typeof current,b:typeof current)=>{
+        const [row]=await tx.update(tasks).set({sortOrder:b.sortOrder}).where(and(scope,eq(tasks.id,a.id))).returning();
+        await tx.insert(taskAudit).values({taskId:a.id,kind:'updated',...auditFields(req.actor),
+          changes:{sortOrder:{before:String(a.sortOrder),after:String(row.sortOrder)}}});
+        return row;
+      };
+      return {task:await swap(current,neighbor),neighbor:await swap(neighbor,current)};
+    });
   }
   @Get(':projectId/tasks/:taskId/history') async taskHistory(@Param('projectId') id:string,@Param('taskId') taskId:string,@Query('page') query:unknown){
     const task=await this.loadTask(id,taskId),page=parse(historyPage,query),size=30;

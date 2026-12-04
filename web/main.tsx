@@ -6,7 +6,7 @@ import { projectPath, readRoute, type View } from '../shared/navigation';
 import './theme.css';
 
 type GithubConnection = {state:'unavailable'|'unregistered'|'uninstalled'|'connected';installUrl?:string;accounts?:{login:string;selection:'all'|'selected'}[]};
-type Editor = {kind:'project';item?:Project;parentId?:string}|{kind:'epic';item?:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory'};
+type Editor = {kind:'project';item?:Project;parentId?:string}|{kind:'epic';item?:Epic}|{kind:'epicCompletion';item:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory'};
 const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire', git:'Activité Git', alerts:'Alertes'};
 const pLabels={high:'Haute',normal:'Normale',low:'Basse'};
 const kindLabels={decision:'Décision',finding:'Constat',blocker:'Blocage'};
@@ -26,7 +26,7 @@ function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
   return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Relu par':'Changements demandés par'} {review.reviewer}</span>;
 }
 type HistoryPage={entries:TaskAuditEvent[];hasMore:boolean};
-const auditLabels:Record<string,string>={status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',reviewer:'Relecteur déclaré',verdict:'Avis'};
+const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',reviewer:'Relecteur déclaré',verdict:'Avis'};
 const auditSource={local:'Local',owner_key:'Clé propriétaire',assistant:'IA'};
 function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;revision:Workspace;epics:Epic[]}){
   const [open,setOpen]=useState(false),[page,setPage]=useState(0),[result,setResult]=useState<HistoryPage|null>(null),[error,setError]=useState('');
@@ -57,7 +57,7 @@ function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;r
         <ol>{result.entries.map(event=><li key={event.id}>
           <div className="tags"><strong>{event.actorName}</strong>{event.source!=='owner_key'&&<span className="badge">{auditSource[event.source]}</span>}</div>
           <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString('fr-FR')}</time>
-          <p>{event.kind==='created'?'Ticket créé':event.kind==='reviewed'?'Revue consignée':event.changes.status?'Statut modifié':'Ticket modifié'}</p>
+          <p>{event.kind==='created'?'Ticket créé':event.kind==='reviewed'?'Revue consignée':event.changes.status?'Statut modifié':event.changes.sortOrder?'Ticket réordonné':'Ticket modifié'}</p>
           <ul>{Object.entries(event.changes).map(([field,change])=><li key={field}>{auditLabels[field]??field} : {event.kind==='updated'&&<>{display(field,change.before)} → </>}{display(field,change.after)}</li>)}</ul>
         </li>)}</ol>}
       {(page>0||result?.hasMore)&&<nav aria-label="Pages de l’historique" className="actions">
@@ -85,8 +85,17 @@ function TaskCode({code}:{code:string}){
 }
 function Dialog({editor,workspace,projects,close,submit,error,busy}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean}){
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(()=>{const dialog=ref.current; dialog?.showModal(); return ()=>dialog?.close();},[]);
-  const name=editor.kind==='project'?(editor.item?'Modifier le projet':editor.parentId?'Nouveau sous-projet':'Nouveau projet'):editor.kind==='epic'?(editor.item?'Modifier l’epic':'Nouvel epic'):editor.kind==='task'?(editor.item?'Modifier la tâche':'Nouvelle tâche'):editor.kind==='review'?'Consigner une revue humaine':'Ajouter à la mémoire';
+  useEffect(()=>{
+    const dialog=ref.current;
+    const opener=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    dialog?.showModal();
+    dialog?.querySelector<HTMLElement>('input[required], textarea[required]')?.focus();
+    return ()=>{
+      dialog?.close();
+      if(opener?.isConnected)opener.focus();
+    };
+  },[]);
+  const name=editor.kind==='project'?(editor.item?'Modifier le projet':editor.parentId?'Nouveau sous-projet':'Nouveau projet'):editor.kind==='epic'?(editor.item?'Modifier l’epic':'Nouvel epic'):editor.kind==='epicCompletion'?(editor.item.closedAt?'Rouvrir l’épic':'Terminer l’épic'):editor.kind==='task'?(editor.item?'Modifier la tâche':'Nouvelle tâche'):editor.kind==='review'?'Consigner une revue humaine':'Ajouter à la mémoire';
   return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();if(!busy)close();}}>
     <form onSubmit={submit} className="dialog-form">
       <header className="dialog-head"><h2 id="dialog-title">{name}</h2><button className="quiet" type="button" disabled={busy} onClick={close} aria-label="Fermer">×</button></header>
@@ -106,6 +115,13 @@ function Dialog({editor,workspace,projects,close,submit,error,busy}:{editor:Edit
           <Field label="Objectif" name="goal" value={editor.item?.goal} wide/>
           <Field label="Critères de fin" name="criteria" value={editor.item?.criteria} wide/>
           <PriorityField value={editor.item?.priority}/>
+        </>}
+        {editor.kind==='epicCompletion'&&<>
+          <p>{editor.item.name}</p>
+          {editor.item.closedAt?<p>La validation actuelle sera retirée ; les statuts des tâches ne changent pas.</p>:<>
+            <p className="preserve">Critères de fin : {editor.item.criteria||'Non renseignés. Modifie l’épic avant de le terminer.'}</p>
+            <Field label="Preuve de réalisation des critères" name="completionEvidence" wide required/>
+          </>}
         </>}
         {editor.kind==='task'&&<>
           {editor.item&&<section aria-label="Code du ticket"><p>Code du ticket</p><TaskCode code={editor.item.code}/></section>}
@@ -175,6 +191,7 @@ function App(){
   const [booting,setBooting]=useState(true),[local,setLocal]=useState(false);
   const [connection,setConnection]=useState<GithubConnection|null>(null),[connectionError,setConnectionError]=useState(''),[connectionBusy,setConnectionBusy]=useState(false);
   const [key,setKey]=useState(''), [projects,setProjects]=useState<PortfolioProject[]>([]), [loadedWorkspace,setWorkspace]=useState<Workspace|null>(null);
+  const mainRef=useRef<HTMLElement>(null),focusOnRoute=useRef(false);
   const draggedTask=useRef<string|null>(null);
   const [dropTarget,setDropTarget]=useState<Stage|null>(null),[movingTask,setMovingTask]=useState<string|null>(null);
   const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
@@ -247,6 +264,7 @@ function App(){
     try{setProjects(await api<PortfolioProject[]>('/projects','GET',undefined,value));setKey(value);}catch(e){setError((e as Error).message);}finally{setLoading(false);}
   }
   function updateRoute(pathname:string){
+    focusOnRoute.current=true;
     setRoute(readRoute(pathname));setError('');setEditor(null);setReport(null);
     setGit(null);setGitError('');setGitNotice('');setAlerts(null);setAlertError('');setAlertNotice('');
   }
@@ -292,6 +310,11 @@ function App(){
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[projectId,ready,key]);
+  useEffect(()=>{
+    if(!focusOnRoute.current)return;
+    focusOnRoute.current=false;
+    mainRef.current?.focus();
+  },[route]);
   function edit(value:Editor){setEditError('');setEditor(value);}
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); if(!editor||busy)return;
@@ -302,6 +325,9 @@ function App(){
       path='/projects'+(editor.item?'/'+editor.item.id:''); method=editor.item?'PATCH':'POST';body={...f('name','description','nextAction','links'),parentId:str(d,'parentId')||null};
     }else if(editor.kind==='epic'){
       path+='/epics'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';body=f('name','goal','criteria','priority');
+    }else if(editor.kind==='epicCompletion'){
+      path+='/epics/'+editor.item.id+'/completion';method='PATCH';
+      body=editor.item.closedAt?{closed:false}:{closed:true,evidence:str(d,'completionEvidence')};
     }else if(editor.kind==='task'){
       path+='/tasks'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';
       body={...f('name','status','priority','assignee','description','criteria','evidence','version','nextAction'),epicId:str(d,'epicId')||null,blocked:d.has('blocked'),needsDecision:d.has('needsDecision')};
@@ -412,7 +438,8 @@ function App(){
     setMovingTask(task.id);setError('');setReport(null);
     try{
       const changed=await api<Task>(path+'/tasks/'+task.id,'PATCH',{status,expectedStatus:task.status});
-      setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===changed.id?changed:t)}:current);
+      setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===changed.id?changed:t),
+        epics:changed.status!=='done'&&changed.epicId?current.epics.map(e=>e.id===changed.epicId?{...e,closedAt:null,completionEvidence:''}:e):current.epics}:current);
     }catch(e){
       setError((e as Error).message);
       try{const data=await api<Workspace>(path);if(readRoute(location.pathname).projectId===id)setWorkspace(data);}catch{ /* keep the original message */ }
@@ -426,7 +453,23 @@ function App(){
     finishDrag();
     if(task)void moveTask(task,status);
   }
-  function drawTask(t:Task){
+  const [reordering,setReordering]=useState(false);
+  async function reorder(task:Task,neighbor:Task,direction:'up'|'down'){
+    if(reordering||!workspace)return;
+    const id=workspace.project.id,path='/projects/'+id;
+    setReordering(true);setError('');
+    try{
+      const changed=await api<{task:Task;neighbor:Task}>(path+'/tasks/'+task.id+'/order','PATCH',{neighborId:neighbor.id,direction});
+      setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===changed.task.id?changed.task:t.id===changed.neighbor.id?changed.neighbor:t).sort((a,b)=>a.sortOrder-b.sortOrder)}:current);
+    }catch(e){
+      setError((e as Error).message);
+      try{const data=await api<Workspace>(path);if(readRoute(location.pathname).projectId===id)setWorkspace(data);}catch{ /* keep the original message */ }
+    }finally{setReordering(false);}
+  }
+  function drawBacklogTasks(items:Task[]){
+    return items.map((item,index)=>drawTask(item,{previous:items[index-1],next:items[index+1]}));
+  }
+  function drawTask(t:Task,order?:{previous?:Task;next?:Task}){
     if(!workspace)return null;
     return <article className="task-card" key={t.id} aria-label={t.name}>
       {view==='board'&&<span className="drag-handle" aria-hidden="true" draggable={!movingTask} title="Faire glisser le ticket"
@@ -440,12 +483,19 @@ function App(){
       {view==='board'&&<label className="field">Déplacer vers<select aria-label={'Déplacer '+t.name} value={t.status} disabled={movingTask!==null} onChange={e=>void moveTask(t,e.target.value as Stage)}>
         {stages.map(stage=><option key={stage} value={stage}>{stageLabels[stage]}</option>)}
       </select></label>}
+      {order&&<div className="actions task-order" aria-label="Ordre du ticket">
+        <button type="button" className="text-button" aria-label={'Monter '+t.code} aria-disabled={!order.previous||reordering}
+          onClick={()=>{if(order.previous)void reorder(t,order.previous,'up');}}>↑ Monter</button>
+        <button type="button" className="text-button" aria-label={'Descendre '+t.code} aria-disabled={!order.next||reordering}
+          onClick={()=>{if(order.next)void reorder(t,order.next,'down');}}>↓ Descendre</button>
+      </div>}
       <TaskHistory task={t} revision={workspace} epics={workspace.epics} ownerKey={key}/>
       {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><p key={r.id}>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>)}</details>}
     </article>;
   }
 
   return <div className="app">
+    <a className="skip-link" href="#atrium-main" onClick={e=>{e.preventDefault();mainRef.current?.focus();}}>Aller au contenu</a>
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark" aria-hidden="true">▥</span><strong>Atrium</strong></div>
       <p className="sidebar-label">ESPACE DE TRAVAIL</p>
@@ -459,7 +509,7 @@ function App(){
       </nav>
       <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{key&&<button className="text-button" onClick={()=>{setKey('');setProjects([]);setWorkspace(null);setReport(null);setGit(null);}}>Verrouiller</button>}</div>
     </aside>
-    <main className="main">
+    <main className="main" id="atrium-main" ref={mainRef} tabIndex={-1} aria-busy={booting||loading}>
       {booting?<p role="status">Chargement…</p>:!key&&!local?<section className="panel login">
         <p className="eyebrow">ESPACE PRIVÉ</p><h1>Tous tes projets au même endroit.</h1><p>Saisis la clé d’accès définie pour cette instance Atrium.</p>
         <form onSubmit={login}><Field name="key" label="Clé d’accès" kind="password" required/><button className="primary" disabled={loading}>{loading?'Connexion…':'Ouvrir Atrium'}</button></form>
@@ -512,20 +562,21 @@ function App(){
         {view==='backlog'&&workspace&&<div className="backlog">
           {[...workspace.epics].sort((a,b)=>priorities.indexOf(a.priority)-priorities.indexOf(b.priority)).map(ep=>{
             const tasks=workspace.tasks.filter(t=>t.epicId===ep.id);
-            return <details className="panel epic" key={ep.id} open><summary><strong>{ep.name}</strong><span className="badge">{tasks.filter(t=>t.status==='done').length} / {tasks.length} terminées</span>{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
+            return <details className="panel epic" key={ep.id} open><summary><strong>{ep.name}</strong><span className="badge">{tasks.filter(t=>t.status==='done').length} / {tasks.length} terminées</span>{ep.closedAt&&<span className="badge success">Épic terminé</span>}{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
               {ep.goal&&<p className="preserve">{ep.goal}</p>}{ep.criteria&&<p className="preserve"><strong>Critères : </strong>{ep.criteria}</p>}
-              <div className="actions"><button className="text-button" onClick={()=>edit({kind:'epic',item:ep})}>Modifier l’epic</button><button className="text-button" onClick={()=>edit({kind:'task',epicId:ep.id})}>Ajouter une tâche</button></div>
-              <div className="task-list">{tasks.map(drawTask)}</div>
+              {ep.closedAt&&<p className="preserve"><strong>Preuve :</strong> {ep.completionEvidence}</p>}
+              <div className="actions"><button className="text-button" onClick={()=>edit({kind:'epic',item:ep})}>Modifier l’epic</button><button className="text-button" onClick={()=>edit({kind:'task',epicId:ep.id})}>Ajouter une tâche</button><button className="text-button" onClick={()=>edit({kind:'epicCompletion',item:ep})}>{ep.closedAt?'Rouvrir l’épic':'Terminer l’épic'}</button></div>
+              <div className="task-list">{drawBacklogTasks(tasks)}</div>
             </details>;
           })}
-          <section className="panel"><h2>À classer</h2><div className="task-list">{workspace.tasks.filter(t=>!t.epicId).map(drawTask)}</div>{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>
+          <section className="panel"><h2>À classer</h2><div className="task-list">{drawBacklogTasks(workspace.tasks.filter(t=>!t.epicId))}</div>{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>
         </div>}
         {view==='board'&&workspace&&<>
           <div className="board-filter"><label className="field">Filtrer par epic<select value={epicFilter} onChange={e=>setEpicFilter(e.target.value)}><option value="all">Tous les epics</option><option value="none">À classer</option>{workspace.epics.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
           <div className="board">{stages.map(s=><section key={s} className={'column '+s+(dropTarget===s?' drop-target':'')} aria-label={stageLabels[s]}
             onDragOver={e=>{if(draggedTask.current){e.preventDefault();e.dataTransfer.dropEffect='move';setDropTarget(s);}}}
             onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setDropTarget(current=>current===s?null:current);}}
-            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(drawTask)}</section>)}</div>
+            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(t=>drawTask(t))}</section>)}</div>
         </>}
         {view==='git'&&workspace&&<>
           {githubConnection()}

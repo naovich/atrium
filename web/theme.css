@@ -134,3 +134,8 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
 .portfolio-filters { align-items:end; }
 .project-flags { margin-top:.3rem; }
 .project-links a { color:var(--ui-accent); text-decoration:underline; text-underline-offset:.2em; }
+
+.task-order button[aria-disabled="true"] { opacity:.5; cursor:default; }
+
+.skip-link { position:fixed; top:.75rem; left:.75rem; z-index:20; padding:.65rem 1rem; border-radius:var(--ui-radius-control); background:var(--ui-accent); color:var(--ui-on-accent); transform:translateY(calc(-100% - 1rem)); }
+.skip-link:focus { transform:none; }

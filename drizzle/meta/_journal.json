@@ -43,6 +43,13 @@
       "when": 1796347734124,
       "tag": "0005_task_reference_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796351732352,
+      "tag": "0006_backlog_order_epic_completion",
+      "breakpoints": true
     }
   ]
 }
