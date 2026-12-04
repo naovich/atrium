@@ -149,8 +149,8 @@ export class AtriumController {
 
   private async alertOnTask(current:typeof tasks.$inferSelect, before?:typeof tasks.$inferSelect){
     const marker=Date.now().toString(36)+'-'+randomUUID();
-    if(current.blocked&&!before?.blocked)await this.alerts.emit(current.projectId,'taskBlocked','task:'+current.id+':block:'+marker,current.name+' est bloquée.');
-    if(current.needsDecision&&!before?.needsDecision)await this.alerts.emit(current.projectId,'decisionNeeded','task:'+current.id+':decision:'+marker,current.name+' attend une décision.');
+    if(current.blocked&&!before?.blocked)await this.alerts.emitAfterTask(current.projectId,'taskBlocked','task:'+current.id+':block:'+marker,current.name+' est bloquée.');
+    if(current.needsDecision&&!before?.needsDecision)await this.alerts.emitAfterTask(current.projectId,'decisionNeeded','task:'+current.id+':decision:'+marker,current.name+' attend une décision.');
     if(before&&(current.status!==before.status||current.blocked!==before.blocked||current.needsDecision!==before.needsDecision))await this.alerts.observeTask(current.id);
   }
   private owner(req:AtriumRequest){

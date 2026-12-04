@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { alerts,watches,projects } from './schema';
 import { Storage } from './storage';
 import { TargetedWatch } from './targeted-watch';
+import { BackgroundFailures } from './background-failures';
 
 const defaults={taskBlocked:false,decisionNeeded:false,ciFailure:false};
 const flags=z.strictObject({taskBlocked:z.boolean(),decisionNeeded:z.boolean(),ciFailure:z.boolean()});
@@ -12,6 +13,8 @@ type Flag=keyof typeof defaults;
 
 @Injectable()
 export class Alerts {
+  private readonly logger=new Logger(Alerts.name);
+  private readonly diagnostics=new BackgroundFailures(signal=>this.logger.warn(signal));
   constructor(private readonly storage:Storage,private readonly targeted:TargetedWatch){}
   observeTask(taskId:string){return this.targeted.observeTask(taskId);}
   private async exists(projectId:string){
@@ -39,6 +42,10 @@ export class Alerts {
     const [row]=await (await this.storage.db).update(alerts).set({read:true}).where(and(eq(alerts.id,alertId),eq(alerts.projectId,projectId))).returning();
     if(!row)throw new NotFoundException('Alerte introuvable.');
     return row;
+  }
+  async emitAfterTask(projectId:string,kind:Flag,eventKey:string,title:string){
+    try{await this.emit(projectId,kind,eventKey,title);}
+    catch(error){this.diagnostics.report('task_alert',error);}
   }
   async emit(projectId:string,kind:Flag,eventKey:string,title:string){
     const db=await this.storage.db;
