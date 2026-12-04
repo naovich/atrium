@@ -596,7 +596,7 @@ function App(){
               </span>}</span>
               <span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span>
             </a>)}</section>
-          <ScheduledReportsPanel api={api} projects={projects}/>
+          {owner&&<ScheduledReportsPanel api={api} projects={projects}/>}
         </>}
         {view==='project'&&workspace&&<>
           <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><UsefulLinks value={workspace.project.links}/></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button><button type="button" className="soft" onClick={()=>void exportProject()}>Exporter en JSON</button></section></div>
@@ -683,7 +683,7 @@ function App(){
             {alertError&&<p role="alert" className="notice failure">{alertError}</p>}
             {alertNotice&&<p role="status">{alertNotice}</p>}
           </section>
-          <TargetedWatchPanel key={workspace.project.id} workspace={workspace} api={api}/>
+          {owner&&<TargetedWatchPanel key={workspace.project.id} workspace={workspace} api={api}/>}
           <section className="panel"><div className="section-head"><h2>Alertes reçues</h2><button className="soft" onClick={()=>void loadAlerts(workspace.project.id)}>Actualiser</button></div>
             {!alerts?.alerts.length&&<p className="empty">Aucune alerte.</p>}
             {alerts?.alerts.map(a=><article className="repo-row" key={a.id}><div><strong>{a.title}</strong><p>{new Date(a.createdAt).toLocaleString('fr-FR')}</p></div>

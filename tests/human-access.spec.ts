@@ -78,3 +78,43 @@ test('la fiche protège les modifications concurrentes et reste consultable en l
   await expect(page.getByRole('dialog').getByRole('textbox',{name:'Description',exact:true})).toBeDisabled();
   await expect(page.getByRole('button',{name:'Enregistrer',exact:true})).toHaveCount(0);
 });
+
+test('les épiques, l’ordre et la mémoire appliquent les mêmes droits et garde-fous',async ({request})=>{
+  const epic=await (await request.post(path+'/epics',{headers:human,data:{name:'Épique de validation nominative',criteria:'Prouver le résultat.'}})).json();
+  const taskData={epicId:epic.id,criteria:'Résultat prêt',evidence:'Justificatif interne',status:'done'};
+  const a=await (await request.post(path+'/tasks',{headers:human,data:{...taskData,name:'Tâche A validée'}})).json();
+  const b=await (await request.post(path+'/tasks',{headers:human,data:{...taskData,name:'Tâche B validée'}})).json();
+  const route=path+'/tasks/'+a.id+'/order';
+  const swap={direction:'down',neighborId:b.id,expectedRevision:a.revision,expectedNeighborRevision:b.revision};
+  expect((await request.patch(route,{headers:reader,data:swap})).status()).toBe(403);
+  expect((await request.patch(route,{headers:human,data:{...swap,expectedNeighborRevision:undefined}})).status()).toBe(428);
+  const reordered=await request.patch(route,{headers:human,data:swap});
+  expect(reordered.status()).toBe(200);
+  const ordered=await reordered.json();
+  expect(ordered.task.revision).not.toEqual(a.revision);
+  expect(ordered.neighbor.revision).not.toEqual(b.revision);
+  expect((await request.patch(path+'/tasks/'+b.id,{headers:human,data:{description:'Écraserait l’ordre actuel',expectedRevision:b.revision}})).status()).toBe(409);
+
+  const completion=path+'/epics/'+epic.id+'/completion';
+  const close={closed:true,evidence:'Toutes les preuves sont présentes',expectedRevision:epic.revision};
+  expect((await request.patch(completion,{headers:reader,data:close})).status()).toBe(403);
+  const closed=await request.patch(completion,{headers:human,data:close});
+  expect(closed.status()).toBe(200);
+  const closedEpic=await closed.json();
+  expect(closedEpic.closedAt).toBeTruthy();
+  expect(closedEpic.revision).not.toEqual(epic.revision);
+  expect((await request.patch(completion,{headers:human,data:{closed:false,expectedRevision:epic.revision}})).status()).toBe(409);
+
+  const note=await (await request.post(path+'/memory',{headers:human,data:{kind:'decision',title:'Note nominative',notes:'Indice utile',author:'Non fiable'}})).json();
+  expect(note.author).toBe('Camille Dupont');
+  const correction={notes:'Indice actualisé',expectedRevision:note.revision};
+  const notesPath=path+'/memory/'+note.id;
+  expect((await request.patch(notesPath,{headers:reader,data:correction})).status()).toBe(403);
+  expect((await request.patch(notesPath,{headers:human,data:correction})).status()).toBe(200);
+  expect((await request.patch(notesPath,{headers:human,data:correction})).status()).toBe(409);
+  expect(await (await request.get(notesPath+'/history',{headers:reader})).json()).toMatchObject({entries:[{editor:'Camille Dupont',source:'human'}]});
+  expect((await request.post(path+'/reports',{headers:reader,data:{title:'Rapport refusé'}})).status()).toBe(403);
+  const report=await (await request.post(path+'/reports',{headers:human,data:{title:'Rapport nominatif'}})).json();
+  expect(report.author).toBe('Camille Dupont');
+  expect((await request.get(path+'/targeted-watches',{headers:human})).status()).toBe(403);
+});
