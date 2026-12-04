@@ -91,7 +91,7 @@ test('passage de relais MCP et droits par projet', async ({request})=>{
   try {
     await client.connect(new StdioClientTransport({
       command:process.execPath,args:['dist/api/mcp/main.js'],
-      env:{ATRIUM_MCP_TOKEN:editor,ATRIUM_API_ORIGIN:'http://127.0.0.1:3000'}
+      env:{ATRIUM_MCP_TOKEN:editor,ATRIUM_API_ORIGIN:'http://127.0.0.1:'+(process.env.ATRIUM_TEST_API_PORT??'3000')}
     }));
     expect((await client.listTools()).tools.map(t=>t.name)).toContain('update_task');
     const list=await client.callTool({name:'list_projects',arguments:{}});

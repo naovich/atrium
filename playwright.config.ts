@@ -8,16 +8,21 @@ const agents=JSON.stringify([
   {name:'Observateur (test)',role:'reader',projectIds,sha256:hash('atrium-test-assistant-reader-token-123')},
 ]);
 
+const postgresUrl=process.env.ATRIUM_TEST_POSTGRES_URL;
+const apiPort=process.env.ATRIUM_TEST_API_PORT??'3000';
+const webPort=process.env.ATRIUM_TEST_WEB_PORT??'4173';
+
 export default defineConfig({
   testDir:'tests', fullyParallel:false, workers:1,
   use:{
-    baseURL:'http://127.0.0.1:4173', headless:true,
+    baseURL:'http://127.0.0.1:'+webPort, headless:true,
     launchOptions:process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:undefined,
   },
   webServer:[
-    { command:'npm run start:api', url:'http://127.0.0.1:3000/api/health', timeout:35000,
-      env:{NODE_ENV:'test',ATRIUM_TEST_DB:'memory',ATRIUM_ACCESS_KEY:'atrium-pilot-test-key-not-production',ATRIUM_AGENT_CREDENTIALS:agents,GITHUB_WEBHOOK_SECRET:'atrium-test-webhook-secret-123456789'} },
-    { command:'npm run dev:web -- --port 4173 --strictPort', url:'http://127.0.0.1:4173', timeout:35000 },
+    { command:'npm run start:api', url:'http://127.0.0.1:'+apiPort+'/api/health', timeout:35000,
+      env:{PORT:apiPort,NODE_ENV:'test',ATRIUM_TEST_DB:postgresUrl?'postgres':'memory',
+        ...(postgresUrl?{DATABASE_URL:postgresUrl,ATRIUM_MIGRATE_ON_START:'true'}:{}),ATRIUM_ACCESS_KEY:'atrium-pilot-test-key-not-production',ATRIUM_AGENT_CREDENTIALS:agents,GITHUB_WEBHOOK_SECRET:'atrium-test-webhook-secret-123456789'} },
+    { command:'npm run dev:web -- --port '+webPort+' --strictPort', url:'http://127.0.0.1:'+webPort, timeout:35000,env:{ATRIUM_TEST_API_PORT:apiPort} },
   ],
 });
 

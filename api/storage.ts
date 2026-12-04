@@ -33,6 +33,10 @@ export class Storage implements OnApplicationShutdown {
     this.client = postgres(url, { max:5, connect_timeout:8 });
     const db=postgresDrizzle(this.client);
     if(process.env.ATRIUM_MIGRATE_ON_START==='true')await postgresMigrate(db,{migrationsFolder:'drizzle'});
+    if(process.env.NODE_ENV==='test'&&process.env.ATRIUM_TEST_DB==='postgres')await db.insert(projects).values({
+      id:'7bdf375d-58c5-476b-ae95-7c4c117cd4bb',name:'Projet de test pour assistants',
+      description:'Projet de démonstration isolé.',
+    }).onConflictDoNothing();
     return db;
   }
   async onApplicationShutdown() {
