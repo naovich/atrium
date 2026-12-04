@@ -1374,6 +1374,16 @@
       "maxValue": "9223372036854775807",
       "cache": "1",
       "cycle": false
+    },
+    "public.task_order_seq": {
+      "name": "task_order_seq",
+      "schema": "public",
+      "increment": "1",
+      "startWith": "1",
+      "minValue": "1",
+      "maxValue": "9223372036854775807",
+      "cache": "1",
+      "cycle": false
     }
   },
   "roles": {},
