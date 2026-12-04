@@ -7,7 +7,7 @@ test('corriger une note, reprendre un projet et exporter ses preuves', async ({p
   expect(make.status()).toBe(201);
   const {id}=await make.json() as {id:string};
   const base='/api/projects/'+id;
-  const task=await request.post(base+'/tasks',{headers:auth,data:{name:'Valider le prototype',status:'done',criteria:'Un test suffit',evidence:'https://example.test/test'}});
+  const task=await request.post(base+'/tasks',{headers:auth,data:{name:'Valider le prototype',status:'done',criteria:'Un test suffit',evidence:'https://example.test/test\nhttps://exemple:factice@example.test/ignorer'}});
   expect(task.status()).toBe(201);
   const note=await request.post(base+'/memory',{headers:auth,data:{kind:'decision',title:'Choix initial',notes:'Ancien contexte',source:'Origine initiale',author:'Nadhoir'}});
   expect(note.status()).toBe(201);
@@ -30,6 +30,8 @@ test('corriger une note, reprendre un projet et exporter ses preuves', async ({p
   await page.getByRole('button',{name:'Compte rendu',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Résultats validés (1)'})).toBeVisible();
   await expect(page.getByRole('link',{name:'https://example.test/test'})).toHaveAttribute('href','https://example.test/test');
+  await expect(page.getByText(/https:\/\/exemple:factice@example.test\/ignorer/)).toBeVisible();
+  await expect(page.getByRole('link',{name:/exemple:factice/})).toHaveCount(0);
   await expect(page.getByRole('heading',{name:/Notes et décisions/})).toBeVisible();
   await page.getByRole('link',{name:/Valider le prototype/}).click();
   await expect(page.getByRole('article',{name:'Valider le prototype'})).toBeFocused();

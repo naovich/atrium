@@ -9,7 +9,7 @@ const format=(value:string)=>new Date(value).toLocaleString('fr-FR');
 
 function Source({text}:{text:string}){
   let link:URL|undefined;
-  try{const parsed=new URL(text);if(['https:','http:'].includes(parsed.protocol))link=parsed;}catch{/* non-URL references remain text */}
+  try{const parsed=new URL(text);if(['https:','http:'].includes(parsed.protocol)&&!parsed.username&&!parsed.password)link=parsed;}catch{/* non-URL references remain text */}
   return link?<a href={link.href} target="_blank" rel="noopener noreferrer">{text}</a>:<>{text}</>;
 }
 

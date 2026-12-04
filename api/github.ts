@@ -11,7 +11,7 @@ import { Storage } from './storage';
 import { targetedWatches } from './watch-schema';
 import { Alerts } from './alerts';
 import { GitHubApp } from './github-app';
-import { gitProofReport } from '../shared/git-proof';
+import { explicitGitProofLinks, gitProofReport } from '../shared/git-proof';
 import type { GitEvent } from '../shared/model';
 
 const uuid=z.uuid();
@@ -103,10 +103,26 @@ export class GitHub {
     await this.ensureProject(id);
     const db=await this.storage.db;
     const rows=await db.select().from(repositories).where(eq(repositories.projectId,id)).orderBy(repositories.name);
-    const events=rows.length?await db.select().from(gitEvents).where(inArray(gitEvents.repoId,rows.map(r=>r.id))).orderBy(desc(gitEvents.occurredAt),desc(gitEvents.id)).limit(100):[];
-    const tickets=await db.select({id:tasks.id,code:tasks.code,name:tasks.name,evidence:tasks.evidence}).from(tasks).where(eq(tasks.projectId,id));
-    const activity=events.map(event=>({...event,occurredAt:event.occurredAt.toISOString()})) as GitEvent[];
-    return {repositories:rows,events:activity,delivery:gitProofReport(tickets,rows,activity)};
+    const tickets=await db.select({id:tasks.id,code:tasks.code,name:tasks.name,evidence:tasks.evidence}).from(tasks).where(eq(tasks.projectId,id)).orderBy(tasks.code,tasks.id);
+    // Keep serving a short timeline, but retrieve matching proof beyond that window.
+    // Scope both lookups to current project ownership (including concurrent moves).
+    const ownRepos=db.select({id:repositories.id}).from(repositories).where(eq(repositories.projectId,id));
+    const validCodes=tickets.map(t=>t.code).filter(code=>/^[A-Z0-9_-]{1,60}$/i.test(code)).slice(0,500);
+    const explicit=explicitGitProofLinks(tickets,rows);
+    const [events,linked,byCode]=await Promise.all([
+      rows.length?db.select().from(gitEvents).where(inArray(gitEvents.repoId,ownRepos)).orderBy(desc(gitEvents.occurredAt),desc(gitEvents.id)).limit(100):[],
+      explicit.length?db.select().from(gitEvents)
+        .where(and(inArray(gitEvents.repoId,ownRepos),inArray(gitEvents.link,explicit)))
+        .orderBy(sql`case when ${gitEvents.kind} = 'ci' and ${gitEvents.status} in ('failure','timed_out','action_required') then 0 else 1 end`,desc(gitEvents.occurredAt),desc(gitEvents.id)).limit(750):[],
+      rows.length&&validCodes.length?db.select().from(gitEvents).where(and(
+        inArray(gitEvents.repoId,ownRepos),inArray(gitEvents.kind,['commit','pull_request']),
+        sql`${gitEvents.title} ~* ${'(^|[^A-Z0-9_-])('+validCodes.join('|')+')([^A-Z0-9_-]|$)'}`,
+      )).orderBy(desc(gitEvents.occurredAt),desc(gitEvents.id)).limit(750):[],
+    ]);
+    const serialize=(event:typeof gitEvents.$inferSelect)=>({...event,occurredAt:event.occurredAt.toISOString()}) as GitEvent;
+    const activity=events.map(serialize);
+    const matched=[...new Map([...events,...linked,...byCode].map(e=>[e.id,e])).values()].map(serialize);
+    return {repositories:rows,events:activity,delivery:gitProofReport(tickets,rows,matched)};
   }
   async attach(id:string,body:unknown){
     await this.ensureProject(id);

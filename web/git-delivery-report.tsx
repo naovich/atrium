@@ -9,7 +9,7 @@ export function GitDeliveryReport({report}:{report:GitTicketReport[]}){
     {report.map(ticket=><article className="repo-row" key={ticket.taskId}>
       <div>
         <h3><code>{ticket.code}</code> · {taskCaption(ticket.title,ticket.code)}</h3>
-        <ul>{ticket.proofs.map(proof=><li key={proof.link}><a className="text-button" href={proof.link} target="_blank" rel="noreferrer">{proof.title}</a>{' · '}{gitEvidenceLabel(proof)}</li>)}</ul>
+        <ul>{ticket.proofs.map(proof=><li key={proof.key}><a className="text-button" href={proof.link} target="_blank" rel="noreferrer">{proof.title}</a>{' · '}{gitEvidenceLabel(proof)}</li>)}</ul>
         {ticket.nextAction&&<p className="notice failure">{ticket.nextAction}</p>}
       </div>
     </article>)}

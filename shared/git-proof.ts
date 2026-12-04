@@ -2,7 +2,7 @@ import { repositoryOrigins, repositoryWebUrl, type RepositoryProvider } from './
 import type { GitEvent, Repository, Task } from './model';
 
 export type ProofKind='commit'|'pull_request'|'ci'|'test'|'preview';
-export type GitEvidence={kind:ProofKind; title:string; link:string; status:string; repository:string|null; provider?:RepositoryProvider; branch:string|null};
+export type GitEvidence={key:string;kind:ProofKind; title:string; link:string; status:string; repository:string|null; provider?:RepositoryProvider; branch:string|null};
 export type GitTicketReport={taskId:string;code:string;title:string;proofs:GitEvidence[];nextAction:string|null};
 
 export function gitEvidenceLabel(proof:GitEvidence):string{
@@ -43,6 +43,17 @@ function gitLink(raw:string):ProofLink|null{
     : path.startsWith('actions/')||path.startsWith('pipelines/')||path.endsWith('/checks')?'ci':'commit';
   return {link:repositoryWebUrl(provider,repository)+(provider==='gitlab'? '/-/':'/')+path,kind,provider,repository};
 }
+const evidenceLinks=/https:\/\/[^\s<>()\[\]"`]+/giu;
+export function explicitGitProofLinks(tasks:Pick<Task,'evidence'>[],repos:Pick<Repository,'name'|'provider'>[],limit=500){
+  const repositories=new Set(repos.map(r=>r.provider+':'+r.name.toLowerCase()));
+  const urls=new Set<string>();
+  for(const task of tasks)for(const match of task.evidence.matchAll(evidenceLinks)){
+    const link=gitLink(match[0]);
+    if(link&&repositories.has(link.provider+':'+link.repository))urls.add(link.link);
+    if(urls.size>=limit)return [...urls];
+  }
+  return [...urls];
+}
 const blockingCi=new Set(['failure','timed_out','action_required']);
 
 export function gitProofReport(tasks:Pick<Task,'id'|'code'|'name'|'evidence'>[],repos:Pick<Repository,'id'|'name'|'branch'|'provider'>[],events:GitEvent[]):GitTicketReport[]{
@@ -55,23 +66,27 @@ export function gitProofReport(tasks:Pick<Task,'id'|'code'|'name'|'evidence'>[],
   for(const task of tasks){
     const proofs=new Map<string,GitEvidence>();
     const explicit=new Set<string>();
-    for(const match of task.evidence.matchAll(/https:\/\/[^\s<>()\[\]"`]+/giu)){
+    for(const match of task.evidence.matchAll(evidenceLinks)){
       const tagged=task.evidence.slice(0,match.index).split(/\n/).at(-1)?.match(/(?:Aperçu|Preview|Test(?:s)?)[ \t]*:[ \t]*$/iu)?.[0];
       const link=gitLink(match[0]);
       const safe=evidenceUrl(match[0]);
       if(link){
         explicit.add(link.link);
-        proofs.set(link.link,{...link,title:link.link,status:'unknown',repository:null,branch:null});
+        proofs.set(link.link,{...link,key:link.link,title:link.link,status:'unknown',repository:null,branch:null});
       }else if(tagged&&safe){
         const kind=/^test/i.test(tagged)?'test':'preview';
-        proofs.set(safe,{kind,link:safe,title:new URL(safe).hostname,status:'unknown',repository:null,branch:null});
+        proofs.set(safe,{kind,key:safe,link:safe,title:new URL(safe).hostname,status:'unknown',repository:null,branch:null});
       }
     }
     const code=task.code.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
     const exact=new RegExp('(?:^|[^A-Z0-9_-])'+code+'(?=$|[^A-Z0-9_-])','i');
     for(const {event,link,repo} of known){
       if(!explicit.has(link.link)&&!(event.kind!=='ci'&&exact.test(event.title)))continue;
-      proofs.set(link.link,{...link,title:event.title,status:event.status,repository:repo.name,
+      // A GitHub commit's /checks page represents multiple check runs.
+      // Keep each distinct persisted event instead of collapsing their statuses.
+      proofs.delete(link.link);
+      const key=event.kind==='ci'?'ci:'+event.id:link.link;
+      proofs.set(key,{...link,key,title:event.title,status:event.status,repository:repo.name,
         branch:event.kind==='commit'&&event.ref===repo.branch?repo.branch:null});
     }
     if(!proofs.size)continue;
