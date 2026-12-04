@@ -601,7 +601,7 @@ function App(){
               </span>}</span>
               <span className="project-next">{p.nextAction||'Aucune prochaine action définie'}</span><span aria-hidden="true">›</span>
             </a>)}</section>
-          {owner&&<ScheduledReportsPanel api={api} projects={projects}/>}
+          {owner&&<ScheduledReportsPanel api={api} projects={projects} follow={follow}/>}
         </>}
         {view==='project'&&workspace&&<>
           <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><UsefulLinks value={workspace.project.links}/></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button><button type="button" className="soft" onClick={()=>void exportProject()}>Exporter en JSON</button></section></div>

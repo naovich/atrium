@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AccessGuard } from './projects';
 import { TargetedWatch } from './targeted-watch';
 
@@ -22,7 +22,7 @@ export class TargetedWatchController {
 @UseGuards(AccessGuard)
 export class ReportScheduleController {
   constructor(private readonly watches:TargetedWatch){}
-  @Get() list(@Req() req:ActorRequest){owner(req);return this.watches.reports();}
+  @Get() list(@Req() req:ActorRequest,@Query('page') page:unknown){owner(req);return this.watches.reports(page);}
   @Post() plan(@Req() req:ActorRequest,@Body() data:unknown){owner(req);return this.watches.plan(data);}
   @Patch(':id/stop') stop(@Req() req:ActorRequest,@Param('id') id:string){owner(req);return this.watches.stopReport(id);}
 }

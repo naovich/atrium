@@ -38,6 +38,9 @@ test('le propriétaire cible une tâche et reçoit chaque transition utile une f
     expect((await request.patch(base+'/tasks/'+task.id,{headers,data})).ok()).toBe(true);
   };
   await patch({blocked:true}); await patch({blocked:true}); await patch({blocked:false,needsDecision:true});
+  // These transitions must be durable before the response, not reconstructed by a timed poll.
+  const immediate=await (await request.get(base+'/alerts',{headers})).json() as AlertFeed;
+  expect(immediate.alerts).toHaveLength(2);
   await patch({status:'done',needsDecision:false,criteria:'Résultat validé',evidence:'Test de vérification réussi'});
   const feed=async()=>await (await request.get(base+'/alerts',{headers})).json() as AlertFeed;
   await expect.poll(async()=>(await feed()).alerts.map(a=>a.title).sort()).toEqual([
@@ -92,6 +95,17 @@ test('PR, CI et échéance donnent une alerte ciblée sans doublons',async ({req
   expect(reminder.status()).toBe(201);
   await expect.poll(async()=>((await (await request.get(p2base+'/alerts',{headers})).json()) as AlertFeed).alerts.length).toBe(1);
   expect((await alertsFeed()).alerts).toHaveLength(4);
+  // PR changes and repeated CI attempt outcomes must survive after the latest row is overwritten.
+  for(const [state,t] of [['open','03'],['closed','04'],['open','05']] as const){
+    await hook(request,'pull_request',{action:state==='open'?'reopened':'closed',repository:repo,
+      pull_request:{...pr,state,updated_at:'2026-12-01T10:'+t+':00Z'}});
+  }
+  await hook(request,'workflow_run',{repository:repo,workflow_run:{...ci,updated_at:'2026-12-01T10:06:00Z'}});
+  await hook(request,'workflow_run',{repository:repo,workflow_run:{...ci,status:'completed',conclusion:'failure',updated_at:'2026-12-01T10:07:00Z'}});
+  const retained=(await alertsFeed()).alerts;
+  expect(retained.filter(a=>a.title==='#5 Livraison : ouverte.')).toHaveLength(2);
+  expect(retained.filter(a=>a.title==='#5 Livraison : fermée sans fusion.')).toHaveLength(1);
+  expect(retained.filter(a=>a.title.includes('échoué'))).toHaveLength(2);
 });
 
 test('un rapport programmé reste interne et respecte les projets sélectionnés',async ({page,request})=>{
@@ -118,7 +132,35 @@ test('un rapport programmé reste interne et respecte les projets sélectionnés
   const report=page.locator('article').filter({has:page.getByRole('heading',{name:'Résumé interne des deux projets'})});
   await expect(report.getByRole('link',{name:a.name})).toBeVisible();
   await expect(report.getByRole('link',{name:excluded.name})).toHaveCount(0);
+  await report.getByRole('link',{name:a.name}).click();
+  await expect(page.getByRole('heading',{name:a.name,exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Ouvrir Atrium'})).toHaveCount(0);
+  await page.goBack();
+  await page.getByRole('button',{name:'Gérer les rapports'}).click();
   await report.getByRole('button',{name:'Arrêter la programmation'}).click();
   await expect(report.getByText(/Arrêté/)).toBeVisible();
   expect((await state()).enabled).toBe(false);
+});
+
+test('les programmations historiques et actives au-delà de 100 sont accessibles',async ({page,request})=>{
+  const p=await createProject(request,'Rapports paginés');
+  const scheduledAt=new Date(Date.now()+86_400_000).toISOString();
+  for(let i=0;i<101;i++){
+    const res=await request.post('/api/report-schedules',{headers,data:{title:'Programmation pagination '+i,frequency:'weekly',projectIds:[p.id],nextRunAt:scheduledAt}});
+    expect(res.status()).toBe(201);
+    if(i===0){const {id}=await res.json() as ReportSchedule;expect((await request.patch('/api/report-schedules/'+id+'/stop',{headers})).ok()).toBe(true);}
+  }
+  const front=await (await request.get('/api/report-schedules?page=0',{headers})).json() as ReportSchedule[];
+  const more=await (await request.get('/api/report-schedules?page=1',{headers})).json() as ReportSchedule[];
+  expect(front).toHaveLength(100);
+  expect(more.some(x=>x.title==='Programmation pagination 100'&&x.enabled)).toBe(true);
+  expect(front.some(x=>x.title==='Programmation pagination 0'&&!x.enabled)).toBe(true);
+  expect((await request.get('/api/report-schedules?page=-1',{headers})).status()).toBe(400);
+  await page.goto('/');
+  await page.getByLabel('Clé d’accès').fill('atrium-pilot-test-key-not-production');
+  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  await page.getByRole('button',{name:'Gérer les rapports'}).click();
+  await expect(page.getByRole('heading',{name:'Programmation pagination 100',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Afficher les rapports suivants'}).click();
+  await expect(page.getByRole('heading',{name:'Programmation pagination 100',exact:true})).toBeVisible();
 });

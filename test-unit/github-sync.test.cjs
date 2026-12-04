@@ -1,20 +1,19 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { GitHub } = require('../dist/api/api/github.js');
+const { Storage } = require('../dist/api/api/storage.js');
+const { TargetedWatch } = require('../dist/api/api/targeted-watch.js');
+const { Alerts } = require('../dist/api/api/alerts.js');
 
 test('sync imports real issues once and keeps working with a legacy installation', async () => {
-  const repository = { id: 'ad7bf404-45ab-4ab1-98c1-2484d5fb4ce1', name: 'demo/shenron', branch: 'develop' };
   const id = '7bdf375d-58c5-476b-ae95-7c4c117cd4bb';
   const date = '2026-12-03T19:00:00Z';
-  const events = new Map();
-  const db = {
-    select: () => ({ from: () => ({ where: () => ({ limit: async () => [repository] }) }) }),
-    insert: () => ({ values: rows => ({ onConflictDoUpdate: async () => {
-      for (const row of rows) events.set(row.sourceKey, row);
-    } }) }),
-    update: () => ({ set: () => ({ where: async () => {} }) }),
-  };
-  const service = new GitHub({ db: Promise.resolve(db) }, {}, { tokenFor: async () => 'fake-read-token' });
+  process.env.NODE_ENV='test';
+  process.env.ATRIUM_TEST_DB='memory';
+  const storage=new Storage();
+  const service=new GitHub(storage,new Alerts(storage,new TargetedWatch(storage)),{tokenFor:async()=> 'fake-read-token'});
+  const repository=await service.attach(id,{name:'demo/shenron',branch:'develop'});
+  const events=async()=>new Map((await service.list(id)).events.map(event=>[event.sourceKey,event]));
   const realFetch = global.fetch;
   let issueState = 'open';
   global.fetch = async (input, options) => {
@@ -40,15 +39,15 @@ test('sync imports real issues once and keeps working with a legacy installation
   };
   try {
     assert.deepEqual(await service.sync(id, repository.id), { imported: 1, issueStatus: 'synced' });
-    assert.equal(events.size, 1);
-    assert.equal(events.get('issue:7').link, 'https://github.com/demo/shenron/issues/7');
-    assert.equal(events.get('issue:7').status, 'open');
+    assert.equal((await events()).size, 1);
+    assert.equal((await events()).get('issue:7').link, 'https://github.com/demo/shenron/issues/7');
+    assert.equal((await events()).get('issue:7').status, 'open');
     issueState = 'closed';
     await service.sync(id, repository.id);
-    assert.equal(events.size, 1);
-    assert.equal(events.get('issue:7').status, 'closed');
+    assert.equal((await events()).size, 1);
+    assert.equal((await events()).get('issue:7').status, 'closed');
     issueState = 'unavailable';
     assert.deepEqual(await service.sync(id, repository.id), { imported: 0, issueStatus: 'unavailable' });
-    assert.equal(events.size, 1);
-  } finally { global.fetch = realFetch; }
+    assert.equal((await events()).size, 1);
+  } finally { global.fetch = realFetch; await storage.onApplicationShutdown(); }
 });

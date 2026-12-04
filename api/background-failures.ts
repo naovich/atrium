@@ -1,4 +1,4 @@
-type Operation='watch_tick'|'watch_poll'|'watch_task_lookup'|'watch_task_poll'|'report_run'|'task_alert';
+type Operation='watch_tick'|'watch_poll'|'report_run'|'task_transition'|'git_transition';
 type Failure='db_unavailable'|'db_concurrency'|'db_schema'|'unexpected';
 type Signal={event:'background_operation_failed';operation:Operation;failure:Failure;count:number};
 

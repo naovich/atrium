@@ -147,12 +147,6 @@ export class AtriumController {
     }
   }
 
-  private async alertOnTask(current:typeof tasks.$inferSelect, before?:typeof tasks.$inferSelect){
-    const marker=Date.now().toString(36)+'-'+randomUUID();
-    if(current.blocked&&!before?.blocked)await this.alerts.emitAfterTask(current.projectId,'taskBlocked','task:'+current.id+':block:'+marker,current.name+' est bloquée.');
-    if(current.needsDecision&&!before?.needsDecision)await this.alerts.emitAfterTask(current.projectId,'decisionNeeded','task:'+current.id+':decision:'+marker,current.name+' attend une décision.');
-    if(before&&(current.status!==before.status||current.blocked!==before.blocked||current.needsDecision!==before.needsDecision))await this.alerts.observeTask(current.id);
-  }
   private owner(req:AtriumRequest){
     if(req.actor.kind!=='owner')throw new ForbiddenException('Le propriétaire gère les liens entre projets.');
   }
@@ -341,9 +335,9 @@ export class AtriumController {
       await this.reopenEpicFor(tx,id,row.epicId,row.status);
       const keys=[...new Set<keyof typeof data>([...(Object.keys(data) as (keyof typeof data)[]),'status'])];
       await tx.insert(taskAudit).values({taskId:row.id,kind:'created',...auditFields(req.actor),changes:changesOf({},row,keys)});
+      await this.alerts.recordTask(tx,row);
       return row;
     });
-    await this.alertOnTask(saved);
     return withRevision(saved);
   }
   @HumanEdit()
@@ -352,22 +346,22 @@ export class AtriumController {
     const where=and(eq(tasks.id,parse(uuid,taskId)),eq(tasks.projectId,parse(uuid,id)));
     if (!Object.keys(data).length) throw new BadRequestException('Aucune modification.');
     await this.checkEpic(id,data.epicId);
-    const {saved,current}=await db.transaction(async tx=>{
+    const saved=await db.transaction(async tx=>{
       await this.lockBacklog(tx,id);
       const [current]=await tx.select().from(tasks).where(where).for('update');
       if(!current)throw new NotFoundException('Tâche introuvable.');
       if(expectedStatus&&current.status!==expectedStatus)throw new ConflictException('Le statut a changé entre-temps. Le tableau va être actualisé.');
       checkRevision(current,expectedRevision,req.actor.kind==='human');
       this.checkDone({...current,...data});
-      if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return {saved:current,current};
+      if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return current;
       const movingEpic=data.epicId!==undefined&&data.epicId!==current.epicId;
       const [saved]=await tx.update(tasks).set({...data,...(movingEpic?{sortOrder:sql`nextval('task_order_seq')`}:{})}).where(where).returning();
       await this.reopenEpicFor(tx,id,saved.epicId,saved.status);
       const changes=changesOf(current,saved,Object.keys(data) as (keyof typeof data)[]);
       await tx.insert(taskAudit).values({taskId:saved.id,kind:'updated',...auditFields(req.actor),changes});
-      return {saved,current};
+      await this.alerts.recordTask(tx,saved,current);
+      return saved;
     });
-    await this.alertOnTask(saved,current);
     return withRevision(saved);
   }
   @HumanEdit()

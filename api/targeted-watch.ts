@@ -29,6 +29,8 @@ function read<T>(schema:z.ZodType<T>,input:unknown){
 const state=(t:Pick<typeof tasks.$inferSelect,'status'|'blocked'|'needsDecision'>)=>[t.status,Number(t.blocked),Number(t.needsDecision)].join(':');
 const view=(w:typeof targetedWatches.$inferSelect)=>({id:w.id,kind:w.kind,title:w.title,dueAt:w.dueAt,createdAt:w.createdAt,fired:w.lastState==='notified'});
 const day=86_400_000;
+const reportPageSize=100;
+export type AlertTransaction=Parameters<Parameters<Awaited<Storage['db']>['transaction']>[0]>[0];
 
 @Injectable()
 export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
@@ -60,7 +62,7 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
   async add(projectId:string,raw:unknown){
     const id=read(uuid,projectId),input=read(inputWatch,raw),db=await this.storage.db;
     return db.transaction(async tx=>{
-      const [project]=await tx.select().from(projects).where(and(eq(projects.id,id),eq(projects.archived,false))).for('update');
+      const [project]=await tx.select().from(projects).where(and(eq(projects.id,id),eq(projects.archived,false))).for('no key update');
       if(!project)throw new NotFoundException('Projet actif introuvable.');
       const current=await tx.select().from(targetedWatches).where(eq(targetedWatches.projectId,id));
       let values:typeof targetedWatches.$inferInsert;
@@ -78,7 +80,7 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
       }else{
         const [target]=await tx.select({id:gitEvents.id,title:gitEvents.title,status:gitEvents.status}).from(gitEvents)
           .innerJoin(repositories,eq(gitEvents.repoId,repositories.id))
-          .where(and(eq(gitEvents.id,input.targetId),eq(repositories.projectId,id),eq(gitEvents.kind,input.kind)));
+          .where(and(eq(gitEvents.id,input.targetId),eq(repositories.projectId,id),eq(gitEvents.kind,input.kind))).for('no key update',{of:repositories});
         if(!target)throw new NotFoundException('Événement Git introuvable dans ce projet.');
         const existing=current.find(w=>w.gitEventId===target.id);
         if(existing)return view(existing);
@@ -95,8 +97,9 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
     return {stopped:true};
   }
 
-  async reports(){
-    return (await this.storage.db).select().from(reportSchedules).orderBy(desc(reportSchedules.createdAt)).limit(100);
+  async reports(rawPage:unknown){
+    const page=read(z.coerce.number().int().min(0).max(Math.floor(Number.MAX_SAFE_INTEGER/reportPageSize)),rawPage??0);
+    return (await this.storage.db).select().from(reportSchedules).orderBy(asc(reportSchedules.createdAt),asc(reportSchedules.id)).limit(reportPageSize).offset(page*reportPageSize);
   }
   async plan(raw:unknown){
     const data=read(inputSchedule,raw),db=await this.storage.db;
@@ -112,14 +115,49 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
     return row;
   }
 
-  async observeTask(taskId:string){
-    // Called after the task transaction. A notification failure must not make it appear to have rolled back.
-    try{
-      const db=await this.storage.db;
-      const rows=await db.select({id:targetedWatches.id}).from(targetedWatches).where(eq(targetedWatches.taskId,taskId));
-      this.diagnostics.recover('watch_task_lookup');
-      for(const row of rows)await this.poll(row.id,new Date()).catch(error=>this.diagnostics.report('watch_task_poll',error));
-    }catch(error){this.diagnostics.report('watch_task_lookup',error);}
+  // The committed task revision and both notification policies share one transaction.
+  async recordTask(tx:AlertTransaction,current:typeof tasks.$inferSelect,before?:typeof tasks.$inferSelect){
+    const statusChanged=current.status!==before?.status,blockedChanged=current.blocked!==before?.blocked,decisionChanged=current.needsDecision!==before?.needsDecision;
+    if(!before&&!current.blocked&&!current.needsDecision)return;
+    if(!statusChanged&&!blockedChanged&&!decisionChanged)return;
+    const [project]=await tx.select({archived:projects.archived}).from(projects).where(eq(projects.id,current.projectId));
+    if(!project||project.archived)return;
+    const [general]=await tx.select().from(watches).where(eq(watches.projectId,current.projectId));
+    const active=await tx.select({id:targetedWatches.id}).from(targetedWatches)
+      .where(and(eq(targetedWatches.projectId,current.projectId),eq(targetedWatches.taskId,current.id)));
+    const targeted=active.length>0;
+    const marker='task:'+current.id+':'+randomUUID();
+    const events:{kind:string;title:string}[]=[];
+    if(current.blocked&&blockedChanged&&(targeted||general?.taskBlocked))events.push({kind:'taskBlocked',title:current.name+(general?.taskBlocked?' est bloquée.':' : nouveau blocage.')});
+    if(current.needsDecision&&decisionChanged&&(targeted||general?.decisionNeeded))events.push({kind:'decisionNeeded',title:current.name+(general?.decisionNeeded?' attend une décision.':' : une décision est attendue.')});
+    if(current.status==='done'&&statusChanged&&targeted)events.push({kind:'task',title:current.name+' : vérification terminée.'});
+    if(targeted)await tx.update(targetedWatches).set({lastState:state(current)}).where(inArray(targetedWatches.id,active.map(w=>w.id)));
+    if(events.length)await tx.insert(alerts).values(events.map(event=>({...event,projectId:current.projectId,eventKey:marker+':'+event.kind,title:event.title.slice(0,350)}))).onConflictDoNothing();
+  }
+
+  // Called on accepted evidence within the same transaction, before the next delivery
+  // can overwrite the latest result. A repeated provider delivery cannot duplicate it.
+  async recordGit(tx:AlertTransaction,projectId:string,repoName:string,event:typeof gitEvents.$inferSelect,previousStatus:string|undefined,webhook:boolean){
+    if(event.kind!=='pull_request'&&event.kind!=='ci')return;
+    const [project]=await tx.select({archived:projects.archived}).from(projects).where(eq(projects.id,projectId));
+    if(!project||project.archived)return;
+    const targets=await tx.select().from(targetedWatches).where(and(eq(targetedWatches.projectId,projectId),eq(targetedWatches.gitEventId,event.id)));
+    const changed=targets.some(w=>w.lastState!==event.status);
+    if(changed)await tx.update(targetedWatches).set({lastState:event.status}).where(inArray(targetedWatches.id,targets.map(w=>w.id)));
+    const next=event.status;
+    const [general]=event.kind==='ci'&&next==='failure'&&webhook?await tx.select().from(watches).where(eq(watches.projectId,projectId)):[];
+    const generalFailure=general?.ciFailure===true&&previousStatus!==next;
+    let title:string|undefined;
+    if(event.kind==='pull_request'&&changed){
+      const label:Record<string,string>={open:'ouverte',draft:'brouillon',merged:'fusionnée',closed:'fermée sans fusion'};
+      title=event.title+' : '+(label[next]??next)+'.';
+    }else if(generalFailure){
+      title=repoName+' · '+event.title+' a échoué.';
+    }else if(changed&&!['queued','pending','requested','in_progress','waiting'].includes(next)){
+      const label:Record<string,string>={success:'réussi',failure:'échoué',cancelled:'annulé',skipped:'ignoré',timed_out:'délai dépassé'};
+      title=event.title+' : vérification terminée ('+(label[next]??next)+').';
+    }
+    if(title)await tx.insert(alerts).values({projectId,eventKey:'git:'+event.id+':'+randomUUID(),kind:generalFailure?'ciFailure':event.kind,title:title.slice(0,350)}).onConflictDoNothing();
   }
 
   private async tick(){
@@ -127,7 +165,7 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
     const [due,watchRows]=await Promise.all([
       db.select({id:reportSchedules.id}).from(reportSchedules).where(and(eq(reportSchedules.enabled,true),lte(reportSchedules.nextRunAt,now))).orderBy(asc(reportSchedules.nextRunAt)).limit(30),
       db.select({id:targetedWatches.id}).from(targetedWatches).innerJoin(projects,eq(projects.id,targetedWatches.projectId))
-        .where(and(eq(projects.archived,false),ne(targetedWatches.lastState,'notified'),this.cursor?gt(targetedWatches.id,this.cursor):undefined))
+        .where(and(eq(projects.archived,false),eq(targetedWatches.kind,'deadline'),ne(targetedWatches.lastState,'notified'),lte(targetedWatches.dueAt,now),this.cursor?gt(targetedWatches.id,this.cursor):undefined))
         .orderBy(asc(targetedWatches.id)).limit(300),
     ]);
     for(const row of due)await this.runReport(row.id,now).catch(error=>this.diagnostics.report('report_run',error));
@@ -142,47 +180,9 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
       if(!w)return;
       const [p]=await tx.select({archived:projects.archived}).from(projects).where(eq(projects.id,w.projectId));
       if(!p||p.archived)return;
-      let next=w.lastState,titles:string[]=[];
-      let sharedKey:string|undefined;
-      if(w.kind==='task'&&w.taskId){
-        const [t]=await tx.select().from(tasks).where(and(eq(tasks.id,w.taskId),eq(tasks.projectId,w.projectId)));
-        if(!t)return;
-        next=state(t);
-        const [status,blocked,decision]=w.lastState.split(':');
-        const [general]=await tx.select().from(watches).where(eq(watches.projectId,w.projectId));
-        if(t.status==='done'&&status!=='done')titles.push(t.name+' : vérification terminée.');
-        if(t.blocked&&blocked!=='1'&&!general?.taskBlocked)titles.push(t.name+' : nouveau blocage.');
-        if(t.needsDecision&&decision!=='1'&&!general?.decisionNeeded)titles.push(t.name+' : une décision est attendue.');
-      }else if(w.kind==='deadline'&&w.dueAt&&w.dueAt<=now&&w.lastState!=='notified'){
-        next='notified';titles=[w.title+' : échéance atteinte.'];
-      }else if(w.gitEventId){
-        const [event]=await tx.select({status:gitEvents.status,title:gitEvents.title,sourceKey:gitEvents.sourceKey,repoId:gitEvents.repoId}).from(gitEvents)
-          .innerJoin(repositories,eq(gitEvents.repoId,repositories.id)).where(and(eq(gitEvents.id,w.gitEventId),eq(repositories.projectId,w.projectId)));
-        if(!event){
-          await tx.delete(targetedWatches).where(eq(targetedWatches.id,w.id));return;
-        }
-        next=event.status;
-        if(next!==w.lastState){
-          if(w.kind==='pull_request'){
-            const label:Record<string,string>={open:'ouverte',draft:'brouillon',merged:'fusionnée',closed:'fermée sans fusion'};
-            titles=[event.title+' : '+(label[next]??next)+'.'];
-          }else if(!['queued','pending','requested','in_progress','waiting'].includes(next)){
-            const label:Record<string,string>={success:'réussi',failure:'échoué',cancelled:'annulé',skipped:'ignoré',timed_out:'délai dépassé'};
-            titles=[event.title+' : vérification terminée ('+(label[next]??next)+').'];
-            // Share the failure alert with project-wide notifications when enabled.
-            if(next==='failure'){
-              const [general]=await tx.select().from(watches).where(eq(watches.projectId,w.projectId));
-              if(general?.ciFailure)sharedKey='ci:'+event.repoId+':'+event.sourceKey;
-            }
-          }
-        }
-      }
-      if(next===w.lastState)return;
-      await tx.update(targetedWatches).set({lastState:next}).where(eq(targetedWatches.id,w.id));
-      for(const [i,title] of titles.entries()){
-        const eventKey=sharedKey??('targeted:'+w.id+':'+randomUUID()+':'+i);
-        await tx.insert(alerts).values({projectId:w.projectId,eventKey,kind:w.kind,title:title.slice(0,350)}).onConflictDoNothing();
-      }
+      if(w.kind!=='deadline'||!w.dueAt||w.dueAt>now||w.lastState==='notified')return;
+      await tx.update(targetedWatches).set({lastState:'notified'}).where(eq(targetedWatches.id,w.id));
+      await tx.insert(alerts).values({projectId:w.projectId,eventKey:'deadline:'+w.id,kind:w.kind,title:(w.title+' : échéance atteinte.').slice(0,350)}).onConflictDoNothing();
     });
   }
 

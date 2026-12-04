@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type MouseEvent } from 'react';
 import { projectPath } from '../shared/navigation';
 import type { GitActivity, Project, ReportSchedule, TargetedWatch, WatchKind, Workspace } from '../shared/model';
 
@@ -65,11 +65,16 @@ export function TargetedWatchPanel({workspace,api}:{workspace:Workspace;api:Api}
   </section>;
 }
 
-export function ScheduledReportsPanel({projects,api}:{projects:Project[];api:Api}){
+export function ScheduledReportsPanel({projects,api,follow}:{projects:Project[];api:Api;follow:(e:MouseEvent<HTMLAnchorElement>)=>void}){
   const [shown,show]=useState(false),[items,setItems]=useState<ReportSchedule[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false);
-  async function load(){
-    setBusy(true);setError('');try{setItems(await api<ReportSchedule[]>('/report-schedules'));show(true);}
-    catch(e){setError((e as Error).message);}finally{setBusy(false);}
+  const [nextPage,setNextPage]=useState(0),[more,setMore]=useState(false);
+  async function load(append=false){
+    const page=append?nextPage:0;
+    setBusy(true);setError('');try{
+      const data=await api<ReportSchedule[]>('/report-schedules?page='+page);
+      setItems(current=>append?[...current,...data.filter(x=>!current.some(c=>c.id===x.id))]:data);
+      setNextPage(page+1);setMore(data.length===100);show(true);
+    }catch(e){setError((e as Error).message);}finally{setBusy(false);}
   }
   async function plan(e:FormEvent<HTMLFormElement>){
     e.preventDefault();const form=e.currentTarget,d=new FormData(form);
@@ -97,7 +102,7 @@ export function ScheduledReportsPanel({projects,api}:{projects:Project[];api:Api
         {item.latest?<details><summary>Dernier rapport · {date(item.latest.generatedAt)}</summary>
           {item.latest.projects.length===0&&<p>Aucun projet actif dans le périmètre.</p>}
           {item.latest.projects.map(p=><div className="repo-row" key={p.id}><div>
-            <a href={projectPath(p.id)}>{p.name}</a>
+            <a href={projectPath(p.id)} onClick={follow}>{p.name}</a>
             <p>{p.todo} à faire · {p.active} en cours ou en revue · {p.completed} terminé(s)</p>
             {p.nextAction&&<p>Ensuite : {p.nextAction}</p>}
             {p.blocked.length>0&&<p>Blocages : {p.blocked.join('; ')}</p>}
@@ -106,6 +111,7 @@ export function ScheduledReportsPanel({projects,api}:{projects:Project[];api:Api
         </details>:<p>Aucun rapport généré.</p>}
         {item.enabled&&<button type="button" className="soft" disabled={busy} onClick={()=>void stop(item.id)}>Arrêter la programmation</button>}
       </article>)}
+      {more&&<button className="soft" type="button" disabled={busy} onClick={()=>void load(true)}>Afficher les rapports suivants</button>}
       <form className="watch-form" onSubmit={plan}>
         <label className="field">Titre du rapport<input name="title" required maxLength={160}/></label>
         <label className="field">Fréquence<select name="frequency"><option value="daily">Quotidienne</option><option value="weekly">Hebdomadaire</option></select></label>

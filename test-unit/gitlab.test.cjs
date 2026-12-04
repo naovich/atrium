@@ -91,7 +91,7 @@ test('sync persists GitLab events separately and migrating/default GitHub behavi
   delete process.env.GITLAB_READ_TOKEN;
   process.env.GITHUB_WEBHOOK_SECRET='fixture-for-provider-specific-routing';
   const storage=new Storage();
-  const github=new GitHub(storage,{},{tokenFor:()=>assert.fail('GitHub credential used for GitLab')});
+  const github=new GitHub(storage,{recordGit:async()=>{}},{tokenFor:()=>assert.fail('GitHub credential used for GitLab')});
   try {
     const gh=await github.attach(project,{name,branch});
     const gl=await github.attach(project,{name,branch,provider:'gitlab'});
