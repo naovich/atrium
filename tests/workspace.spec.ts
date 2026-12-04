@@ -329,3 +329,33 @@ test('déplacement du ticket et attribution des actions dans le journal', async 
   await reviewed.getByRole('combobox',{name:'Déplacer Ticket à déplacer'}).selectOption('todo');
   await expect(todo.getByRole('article',{name:'Ticket à déplacer'})).toBeVisible();
 });
+
+test('les codes des tickets restent stables et se copient depuis leur fiche', async ({page,request,context})=>{
+  const id='7bdf375d-58c5-476b-ae95-7c4c117cd4bb',base='/api/projects/'+id+'/tasks';
+  async function create(name:string){
+    const res=await request.post(base,{headers:auth,data:{name}});
+    expect(res.status()).toBe(201);
+    return res.json() as Promise<{id:string;code:string}>;
+  }
+  const ordinary=await create('Ticket numéroté automatiquement');
+  expect(ordinary.code).toMatch(/^AT-\d+$/);
+  const a=await create('E7-US08 · Ticket avec code existant');
+  const duplicate=await create('E7-US08 · Un second ticket');
+  expect(a.code).toBe('E7-US08');
+  expect(duplicate.code).toMatch(/^AT-\d+$/);
+  expect(duplicate.code).not.toBe(ordinary.code);
+
+  const changed=await request.patch(base+'/'+a.id,{headers:auth,data:{name:'Ticket renommé, code conservé'}});
+  expect(changed.status()).toBe(200);
+  expect((await changed.json()).code).toBe(a.code);
+  await context.grantPermissions(['clipboard-read','clipboard-write']);
+  await page.goto('/projets/'+id+'/taches');
+  await page.getByLabel('Clé d’accès').fill('atrium-pilot-test-key-not-production');
+  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  await page.getByRole('button',{name:'Ticket renommé, code conservé'}).click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog.getByText('E7-US08',{exact:true})).toBeVisible();
+  await dialog.getByRole('button',{name:'Copier le code E7-US08'}).click();
+  await expect(dialog.getByRole('status')).toHaveText('Code copié');
+  expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe('E7-US08');
+});

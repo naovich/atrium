@@ -126,3 +126,7 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
 .task-audit ol > li { border-top:1px solid var(--ui-border); padding-top:.45rem; white-space:pre-wrap; }
 .task-audit time { @apply text-xs; }
 .task-audit ul { padding-inline-start:1rem; list-style:disc; }
+
+.task-code { @apply flex items-center flex-wrap gap-2 text-sm; }
+.task-code code { @apply text-accent bg-canvas rounded-control px-2 py-1 font-semibold; user-select:all; }
+.task-code-notice { @apply text-xs text-muted; }

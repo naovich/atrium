@@ -3,6 +3,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { priorities, stages, type TaskChange, type TaskAuditSource } from '../shared/model';
+import { importedTaskCode } from '../shared/task-code';
 import { epics, projectDependencies, projectMemory, projects, reviews, taskAudit, tasks } from './schema';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
@@ -189,7 +190,7 @@ export class AtriumController {
   }
   @Get(':projectId/report') async report(@Param('projectId') id:string,@Req() req:AtriumRequest) {
     const {project,tasks,memory,parent,children,dependencies}=await this.read(id,req);
-    const brief=(t:typeof tasks[number])=>({id:t.id,title:t.name,proof:t.evidence,nextAction:t.nextAction});
+    const brief=(t:typeof tasks[number])=>({id:t.id,code:t.code,title:t.name,proof:t.evidence,nextAction:t.nextAction});
     return {
       project:project.name, description:project.description, nextAction:project.nextAction,parent,children,dependencies,
       completed:tasks.filter(t=>t.status==='done').map(brief),
@@ -215,7 +216,13 @@ export class AtriumController {
     const data=parse(taskInput,body),db=await this.db;
     await this.checkEpic(id,data.epicId); this.checkDone(data);
     const saved=await db.transaction(async tx=>{
-      const [row]=await tx.insert(tasks).values({...data,projectId:id}).returning();
+      const code=importedTaskCode(data.name);
+      const values={...data,projectId:id};
+      const [preserved]=code
+        ? await tx.insert(tasks).values({...values,code}).onConflictDoNothing({target:[tasks.projectId,tasks.code]}).returning()
+        : [];
+      const row=preserved ?? (await tx.insert(tasks).values(values).returning())[0];
+      if(!row)throw new Error('Task insertion did not return a row.');
       const keys=[...new Set<keyof typeof data>([...(Object.keys(data) as (keyof typeof data)[]),'status'])];
       await tx.insert(taskAudit).values({taskId:row.id,kind:'created',...auditFields(req.actor),changes:changesOf({},row,keys)});
       return row;

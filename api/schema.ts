@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, index, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { boolean, check, index, jsonb, pgEnum, pgSequence, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange } from '../shared/model';
 
 export const priority = pgEnum('priority', priorities);
@@ -24,15 +24,17 @@ export const epics = pgTable('epics', {
   name:text('name').notNull(), goal:text('goal').default('').notNull(), criteria:text('criteria').default('').notNull(),
   priority:priority('priority').default('normal').notNull(), createdAt:time(),
 }, t=>[index('epics_project_idx').on(t.projectId)]);
+export const taskCodeSeq = pgSequence('task_code_seq');
 export const tasks = pgTable('tasks', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
   epicId:uuid('epic_id').references(()=>epics.id,{onDelete:'set null'}), name:text('name').notNull(),
+  code:text('code').default(sql`'AT-' || nextval('task_code_seq')::text`).notNull(),
   description:text('description').default('').notNull(), criteria:text('criteria').default('').notNull(),
   evidence:text('evidence').default('').notNull(), nextAction:text('next_action').default('').notNull(),
   assignee:text('assignee').default('').notNull(), version:text('version').default('').notNull(),
   priority:priority('priority').default('normal').notNull(), status:stage('status').default('todo').notNull(),
   blocked:boolean('blocked').default(false).notNull(), needsDecision:boolean('needs_decision').default(false).notNull(), createdAt:time(),
-}, t=>[index('tasks_project_idx').on(t.projectId)]);
+}, t=>[index('tasks_project_idx').on(t.projectId),uniqueIndex('tasks_project_code_unique').on(t.projectId,t.code)]);
 export const taskAudit = pgTable('task_audit',{
   id:uuid('id').defaultRandom().primaryKey(), taskId:uuid('task_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),
   actorName:text('actor_name').notNull(), source:text('source').$type<TaskAuditSource>().notNull(),

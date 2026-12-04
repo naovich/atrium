@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { priorities, stages, stageLabels, type AlertFeed, type Epic, type GitActivity, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
+import { taskCaption } from '../shared/task-code';
 import { projectPath, readRoute, type View } from '../shared/navigation';
 import './theme.css';
 
@@ -66,6 +67,22 @@ function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;r
     </>}
   </details>;
 }
+function TaskCode({code}:{code:string}){
+  const [notice,setNotice]=useState('');
+  async function copy(){
+    try{
+      await navigator.clipboard.writeText(code);
+      setNotice('Code copié');
+    }catch{
+      setNotice('Copie automatique indisponible. Tu peux sélectionner le code.');
+    }
+  }
+  return <div className="task-code">
+    <code>{code}</code>
+    <button className="text-button" type="button" onClick={()=>void copy()} aria-label={'Copier le code '+code}>Copier</button>
+    {notice&&<span className="task-code-notice" role="status">{notice}</span>}
+  </div>;
+}
 function Dialog({editor,workspace,projects,close,submit,error,busy}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean}){
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(()=>{const dialog=ref.current; dialog?.showModal(); return ()=>dialog?.close();},[]);
@@ -91,6 +108,8 @@ function Dialog({editor,workspace,projects,close,submit,error,busy}:{editor:Edit
           <PriorityField value={editor.item?.priority}/>
         </>}
         {editor.kind==='task'&&<>
+          {editor.item&&<section aria-label="Code du ticket"><p>Code du ticket</p><TaskCode code={editor.item.code}/></section>}
+
           <Field label="Titre de la tâche" name="name" value={editor.item?.name} required/>
           <div className="field-grid">
             <Select label="Epic" name="epicId" value={editor.item?.epicId??editor.epicId??''}>
@@ -376,7 +395,8 @@ function App(){
       {view==='board'&&<span className="drag-handle" aria-hidden="true" draggable={!movingTask} title="Faire glisser le ticket"
         onDragStart={e=>{draggedTask.current=t.id;e.dataTransfer.setData('text/plain',t.name);e.dataTransfer.effectAllowed='move';}}
         onDragEnd={finishDrag}>⠿ Glisser</span>}
-      <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{t.name}</button>
+      <TaskCode code={t.code}/>
+      <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{taskCaption(t.name,t.code)}</button>
       {t.nextAction&&<p>{t.nextAction}</p>}
       <div className="tags">{t.blocked&&<span className="badge warning">Bloquée</span>}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}</div>
       <footer><span>{t.assignee||pLabels[t.priority]}</span><button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button></footer>

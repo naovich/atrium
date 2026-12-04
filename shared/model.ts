@@ -5,7 +5,7 @@ export const priorities = ['high', 'normal', 'low'] as const;
 export type Priority = typeof priorities[number];
 export interface Project { id:string; name:string; description:string; nextAction:string; links:string; archived:boolean; parentId:string|null }
 export interface Epic { id:string; projectId:string; name:string; goal:string; criteria:string; priority:Priority }
-export interface Task { id:string; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string }
+export interface Task { id:string; code:string; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string }
 export type TaskChangeValue = string | boolean | null;
 export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
 export type TaskAuditSource = 'local' | 'owner_key' | 'assistant';
