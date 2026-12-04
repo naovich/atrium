@@ -1,6 +1,6 @@
 # Développer Atrium localement
 
-Cette première tranche inclut projets avec ou sans liens manuels, epics, backlog, tableau, critères de fin, revue humaine facultative historisée, mémoire et compte rendu. L’interface et l’API partagent un stockage PostgreSQL. Un serveur MCP local expose les opérations de suivi avec des droits par projet. L’intégration GitHub en lecture seule et les alertes dans Atrium sont disponibles. La connexion de l’Alix de ce chat, les notifications externes et l’authentification multi-utilisateur restent à valider ou à implémenter.
+Cette première tranche inclut projets avec ou sans liens manuels, epics, backlog, tableau, critères de fin, revue humaine facultative historisée, mémoire et compte rendu. L’interface et l’API partagent un stockage PostgreSQL. Un serveur MCP local expose les opérations de suivi avec des droits par projet. L’intégration GitHub en lecture seule et les alertes dans Atrium sont disponibles. Les accès nominatifs humains et IA sont provisionnés par le propriétaire ; les notifications externes restent à implémenter.
 
 ## Démarrage
 
@@ -29,6 +29,40 @@ Modifier web/theme.css pour ajuster les rôles visuels. Les composants consommen
 4. Appeler list_projects, puis read_project ou project_report. Un assistant editor peut créer/modifier un epic ou une tâche et consigner un résultat. Le nom d’auteur de ses entrées mémoire est attribué côté serveur. Un assistant reader ne peut rien modifier. Les deux ne voient que les projets autorisés et ne peuvent pas ajouter une revue humaine.
 
 Ce transport MCP est local (stdio). Il ne signifie pas que ce chat est déjà connecté à Atrium. Le pilote réel demandera une instance accessible et une connexion autorisée ; l’application locale n’est pas à publier telle quelle.
+
+## Comptes humains nominatifs (instance privée)
+
+Un propriétaire peut provisionner un accès humain individuellement sans exposer
+le mode local. Ajouter à `ATRIUM_HUMAN_CREDENTIALS` un tableau JSON contenant un
+objet par personne : `name` (unique), `role` (`reader` ou `editor`),
+`projectIds` (UUID des projets autorisés), `sha256` (empreinte hexadécimale d’un
+jeton aléatoire individuel). Générer chaque jeton par exemple avec
+`openssl rand -hex 32`, le communiquer via un canal sûr et n’enregistrer que
+son empreinte au serveur (sans retour à la ligne lors du hachage). Révoquer un
+compte en retirant l’entrée et en redémarrant l’API ; ne pas réutiliser un secret
+d’assistant ou la clé propriétaire. Le jeton reste en mémoire dans le client,
+jamais dans le stockage navigateur. Pour un accès distant, utiliser une instance
+privée, avec HTTPS et un contrôle d’accès réseau ; le mode loopback sans clé
+reste réservé au Mac local.
+
+Un lecteur ne fait aucune écriture. Un éditeur humain peut modifier le contenu
+des projets autorisés, leurs épiques et tickets, écrire dans la mémoire et
+consigner une revue humaine. Le serveur fixe l’auteur de la revue/mémoire et
+l’acteur du journal des tickets. L’archivage, le changement de parent, les
+dépendances, GitHub et les réglages d’alertes restent réservés au propriétaire.
+Les droits ne s’étendent pas aux sous-projets ni aux dépendances. Les jetons IA
+demeurent distincts et ne peuvent pas consigner de revue humaine. La création
+des comptes est administrée, sans inscription publique ni récupération
+automatique de jeton.
+
+Pour éditer un projet, une épique ou un ticket, passer `expectedRevision`,
+copié depuis `revision` dans le dernier GET précédant l’édition. Le front et
+les outils MCP embarqués l’utilisent : un écrit concurrent est rejeté (HTTP
+409) et ne remplace pas le texte enregistré. L’absence de révision est refusée
+aux comptes humains (HTTP 428). Les appels directs historiques du propriétaire
+et des assistants sans révision restent compatibles ; migrer ces clients vers
+le champ avant de compter sur la protection concurrente pour tous les accès.
+`revision` n’est pas le champ `version` du livrable.
 
 ## Relier GitHub (facultatif)
 

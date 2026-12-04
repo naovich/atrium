@@ -3,13 +3,13 @@ export type Stage = typeof stages[number];
 export const stageLabels: Record<Stage,string> = { todo:'À faire', doing:'En cours', ai_review:'En revue IA', done:'Terminé' };
 export const priorities = ['high', 'normal', 'low'] as const;
 export type Priority = typeof priorities[number];
-export interface Project { id:string; name:string; description:string; nextAction:string; links:string; archived:boolean; parentId:string|null }
+export interface Project { revision:string; id:string; name:string; description:string; nextAction:string; links:string; archived:boolean; parentId:string|null }
 export interface PortfolioProject extends Project { blockedCount:number; decisionCount:number }
-export interface Epic { id:string; projectId:string; name:string; goal:string; criteria:string; priority:Priority; closedAt:string|null; completionEvidence:string }
-export interface Task { id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string }
+export interface Epic { revision:string; id:string; projectId:string; name:string; goal:string; criteria:string; priority:Priority; closedAt:string|null; completionEvidence:string }
+export interface Task { revision:string; id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string }
 export type TaskChangeValue = string | boolean | null;
 export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
-export type TaskAuditSource = 'local' | 'owner_key' | 'assistant';
+export type TaskAuditSource = 'local' | 'owner_key' | 'assistant' | 'human';
 export type TaskAuditKind = 'created' | 'updated' | 'reviewed';
 export interface TaskAuditEvent { id:string; taskId:string; actorName:string; source:TaskAuditSource; kind:TaskAuditKind; changes:Record<string,TaskChange>; createdAt:string }
 export interface Review { id:string; taskId:string; reviewer:string; verdict:'approved'|'changes'; version:string; notes:string; createdAt:string }
@@ -32,3 +32,4 @@ export interface TargetedWatch { id:string; kind:WatchKind; title:string; dueAt:
 export type ReportFrequency='daily'|'weekly';
 export interface ReportSnapshot { generatedAt:string; projects:{id:string;name:string;nextAction:string;todo:number;active:number;completed:number;blocked:string[];decisions:string[]}[] }
 export interface ReportSchedule { id:string; title:string; frequency:ReportFrequency; projectIds:string[]; nextRunAt:string; enabled:boolean; latest:ReportSnapshot|null }
+export interface Access { name:string; kind:'owner'|'human'|'assistant'; role:'reader'|'editor' }

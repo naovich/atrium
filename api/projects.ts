@@ -1,4 +1,4 @@
-import { BadRequestException, Body, CanActivate, ConflictException, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Query, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, CanActivate, ConflictException, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Query, Req, SetMetadata, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -9,6 +9,7 @@ import { makeProjectReport } from './project-report';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
 import { localBrowser, localOrigin, type LocalHeaders } from './local';
+import { checkRevision, revisionInput, withRevision } from './revisions';
 
 const uuid = z.uuid().transform(value=>value.toLowerCase());
 const title = z.string().trim().min(1).max(160);
@@ -19,16 +20,17 @@ const dependencyInput = z.strictObject({ dependencyId:uuid });
 const refFields={id:projects.id,name:projects.name,archived:projects.archived};
 const epicInput = z.strictObject({ name:title, goal:details.optional(), criteria:details.optional(), priority:z.enum(priorities).optional() });
 const epicCompletion=z.discriminatedUnion('closed',[
-  z.strictObject({closed:z.literal(true),evidence:details.min(1)}),
-  z.strictObject({closed:z.literal(false)}),
+  z.strictObject({closed:z.literal(true),evidence:details.min(1),expectedRevision:revisionInput.optional()}),
+  z.strictObject({closed:z.literal(false),expectedRevision:revisionInput.optional()}),
 ]);
-const taskOrder=z.strictObject({neighborId:uuid,direction:z.enum(['up','down'])});
+const taskOrder=z.strictObject({neighborId:uuid,direction:z.enum(['up','down']),expectedRevision:revisionInput.optional(),expectedNeighborRevision:revisionInput.optional()});
 const taskInput = z.strictObject({
   name:title, epicId:uuid.nullable().optional(), description:details.optional(), criteria:details.optional(), evidence:details.optional(),
   nextAction:details.optional(), status:z.enum(stages).optional(), priority:z.enum(priorities).optional(), assignee:short.optional(),
   version:short.optional(), blocked:z.boolean().optional(), needsDecision:z.boolean().optional(),
 });
-const taskPatch=taskInput.partial().extend({expectedStatus:z.enum(stages).optional()});
+const taskPatch=taskInput.partial().extend({expectedStatus:z.enum(stages).optional(),expectedRevision:revisionInput.optional()});
+const revisionPatch={expectedRevision:revisionInput.optional()};
 const historyPage=z.coerce.number().int().min(0).max(1000).default(0);
 const reviewInput = z.strictObject({ reviewer:title, verdict:z.enum(['approved','changes']), version:short.min(1), notes:details.optional() });
 const memoryInput = z.strictObject({ kind:z.enum(['decision','finding','blocker']), title, notes:details.min(1), source:details.optional(), author:title });
@@ -43,11 +45,13 @@ const credentials = z.array(z.strictObject({
   name:title, sha256:z.string().regex(/^[a-f0-9]{64}$/),
   projectIds:z.array(uuid).min(1), role:z.enum(['reader','editor']),
 })).max(100);
-type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant';name:string;projectIds:string[];role:'reader'|'editor'};
+type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant'|'human';name:string;projectIds:string[];role:'reader'|'editor'};
+const HUMAN_EDIT=Symbol('atrium:human-editor');
+export const HumanEdit=()=>SetMetadata(HUMAN_EDIT,true);
 const allowed=(actor:Actor,id:string)=>actor.kind==='owner'||actor.projectIds.includes(id);
 type AtriumRequest = {headers:LocalHeaders;params:{projectId?:string};method:string;path:string;actor:Actor};
 const auditFields=(actor:Actor):{actorName:string;source:TaskAuditSource}=>({
-  actorName:actor.name,source:actor.kind==='assistant'?'assistant':actor.source,
+  actorName:actor.name,source:actor.kind==='owner'?actor.source:actor.kind,
 });
 function changesOf(before:Partial<typeof tasks.$inferSelect>,after:typeof tasks.$inferSelect,keys:ReadonlyArray<keyof z.infer<typeof taskInput>>){
   const changes:Record<string,TaskChange>={};
@@ -62,12 +66,21 @@ function changesOf(before:Partial<typeof tasks.$inferSelect>,after:typeof tasks.
 export class AccessGuard implements CanActivate {
   private readonly key = Buffer.from(process.env.ATRIUM_ACCESS_KEY ?? '');
   private readonly agents = credentials.parse(JSON.parse(process.env.ATRIUM_AGENT_CREDENTIALS ?? '[]'));
+  private readonly humans = credentials.parse(JSON.parse(process.env.ATRIUM_HUMAN_CREDENTIALS ?? '[]'));
   constructor() {
-    if (!localOrigin() && this.key.length < 24) throw new Error('ATRIUM_ACCESS_KEY must contain at least 24 characters');
-    if (new Set(this.agents.map(agent=>agent.sha256)).size!==this.agents.length) throw new Error('Duplicate assistant credential');
+    // At least one real login path must be available unless the loopback pilot is enabled.
+    if (!localOrigin() && this.key.length < 24 && !this.humans.length)
+      throw new Error('Configure an owner key or named human credentials.');
+    const digests=[...this.agents,...this.humans].map(credential=>credential.sha256);
+    if(this.key.length>=24)digests.push(createHash('sha256').update(this.key).digest('hex'));
+    if(new Set(digests).size!==digests.length)throw new Error('Duplicate credential across Atrium accounts.');
+    if(new Set(this.humans.map(h=>h.name.toLowerCase())).size!==this.humans.length)
+      throw new Error('Human account names must be unique.');
   }
   canActivate(ctx:ExecutionContext) {
-    const req = ctx.switchToHttp().getRequest<AtriumRequest>();
+    const http=ctx.switchToHttp();
+    http.getResponse<{setHeader(name:string,value:string):void}>().setHeader('Cache-Control','no-store');
+    const req = http.getRequest<AtriumRequest>();
     const header = req.headers.authorization;
     if(!header&&localBrowser(req.headers)){
       req.actor={kind:'owner',source:'local',name:(process.env.ATRIUM_LOCAL_OWNER_NAME?.trim()||'Utilisateur local').slice(0,160)};
@@ -79,14 +92,17 @@ export class AccessGuard implements CanActivate {
       return true;
     }
     const digest=createHash('sha256').update(token).digest();
-    const agent=token.length>=32 ? this.agents.find(a=>timingSafeEqual(digest,Buffer.from(a.sha256,'hex'))) : undefined;
-    if(!agent) throw new UnauthorizedException('Clé d’accès invalide.');
+    const match=(principal:{sha256:string})=>timingSafeEqual(digest,Buffer.from(principal.sha256,'hex'));
+    const human=token.length>=32 ? this.humans.find(match) : undefined;
+    const user=human ?? (token.length>=32 ? this.agents.find(match) : undefined);
+    if(!user) throw new UnauthorizedException('Clé d’accès invalide.');
     const projectId=req.params.projectId;
-    if(projectId&&!agent.projectIds.includes(projectId)) throw new NotFoundException('Projet introuvable.');
-    if(req.method!=='GET'&&(agent.role!=='editor'||!projectId||ctx.getHandler().name==='review')) {
-      throw new ForbiddenException('Cette action n’est pas autorisée pour cet assistant.');
+    if(projectId&&!user.projectIds.includes(projectId)) throw new NotFoundException('Projet introuvable.');
+    if(req.method!=='GET'&&(user.role!=='editor'||!projectId||
+      (human?!Reflect.getMetadata(HUMAN_EDIT,ctx.getHandler()):ctx.getHandler().name==='review'))) {
+      throw new ForbiddenException('Cette action n’est pas autorisée pour ce compte.');
     }
-    req.actor={kind:'assistant',name:agent.name,projectIds:agent.projectIds,role:agent.role};
+    req.actor={kind:human?'human':'assistant',name:user.name,projectIds:user.projectIds,role:user.role};
     return true;
   }
 }
@@ -150,6 +166,9 @@ export class AtriumController {
       current=parent.parentId;
     }
   }
+  @Get('access') access(@Req() {actor}:AtriumRequest){
+    return {name:actor.name,kind:actor.kind,role:actor.kind==='owner'?'editor':actor.role};
+  }
   @Get() async list(@Req() req:AtriumRequest) {
     const db=await this.db;
     const visible=req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds);
@@ -159,7 +178,7 @@ export class AtriumController {
       decisionCount:sql<number>`count(${tasks.id}) filter (where ${tasks.needsDecision})`.mapWith(Number),
     }).from(projects).leftJoin(tasks,and(eq(tasks.projectId,projects.id),sql`${tasks.status} <> 'done'`))
       .where(visible).groupBy(projects.id).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
-    return rows.map(({project:p,...counts})=>({...p,...counts,parentId:p.parentId&&allowed(req.actor,p.parentId)?p.parentId:null}));
+    return rows.map(({project:p,...counts})=>({...withRevision(p),...counts,parentId:p.parentId&&allowed(req.actor,p.parentId)?p.parentId:null}));
   }
   @Post() async create(@Body() body:unknown) {
     const input=parse(projectInput,body),id=randomUUID(),db=await this.db;
@@ -169,12 +188,13 @@ export class AtriumController {
         await this.checkParent(tx,id,input.parentId);
       }
       const [saved]=await tx.insert(projects).values({...input,id}).returning();
-      return saved;
+      return withRevision(saved);
     });
   }
+  @HumanEdit()
   @Patch(':projectId') async update(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
-    const input=parse(projectInput.partial(),body),db=await this.db;
+    const {expectedRevision,...input}=parse(projectInput.partial().extend(revisionPatch),body),db=await this.db;
     if(input.archived!==undefined||input.parentId!==undefined)this.owner(req);
     if (!Object.keys(input).length) throw new BadRequestException('Aucune modification.');
     const saved=await db.transaction(async tx=>{
@@ -182,10 +202,13 @@ export class AtriumController {
         await tx.execute(sql`lock table projects in share row exclusive mode`);
         await this.checkParent(tx,id,input.parentId);
       }
+      const [current]=await tx.select().from(projects).where(eq(projects.id,id)).for('update');
+      if(!current)throw new NotFoundException('Projet introuvable.');
+      checkRevision(current,expectedRevision,req.actor.kind==='human');
       const [row]=await tx.update(projects).set(input).where(eq(projects.id,id)).returning();
       return row;
     });
-    return {...saved,parentId:saved.parentId&&allowed(req.actor,saved.parentId)?saved.parentId:null};
+    return {...withRevision(saved),parentId:saved.parentId&&allowed(req.actor,saved.parentId)?saved.parentId:null};
   }
   @Post(':projectId/dependencies') async addDependency(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest){
     this.owner(req);const {dependencyId}=parse(dependencyInput,body);
@@ -220,7 +243,7 @@ export class AtriumController {
         .where(and(eq(projectDependencies.projectId,id),visible)).orderBy(asc(projects.name)),
     ]);
     const reviewRows=taskRows.length ? await db.select().from(reviews).where(inArray(reviews.taskId,taskRows.map(t=>t.id))).orderBy(desc(reviews.createdAt)) : [];
-    return { project:{...project,parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows, tasks:taskRows, reviews:reviewRows, memory };
+    return { project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), reviews:reviewRows, memory };
   }
   @Get(':projectId/report') async report(@Param('projectId') id:string,@Req() req:AtriumRequest) {
     const workspace=await this.read(id,req),db=await this.db;
@@ -245,6 +268,7 @@ export class AtriumController {
     if(!saved)throw new NotFoundException('Compte rendu introuvable.');
     return saved;
   }
+  @HumanEdit()
   @Post(':projectId/reports') async saveReport(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest){
     const data=parse(z.strictObject({title}),body);
     // Always compute a fresh snapshot server-side, with the current actor’s scope.
@@ -260,41 +284,47 @@ export class AtriumController {
     // Export only authenticated, project-scoped application data (no credentials or webhooks).
     return {schemaVersion:1,exportedAt:new Date().toISOString(),...workspace};
   }
+  @HumanEdit()
   @Post(':projectId/epics') async createEpic(@Param('projectId') id:string,@Body() body:unknown) {
     await this.loadProject(id);
     const [saved]=await (await this.db).insert(epics).values({ ...parse(epicInput,body), projectId:id }).returning();
-    return saved;
+    return withRevision(saved);
   }
-  @Patch(':projectId/epics/:epicId') async updateEpic(@Param('projectId') id:string,@Param('epicId') epicId:string,@Body() body:unknown) {
+  @HumanEdit()
+  @Patch(':projectId/epics/:epicId') async updateEpic(@Param('projectId') id:string,@Param('epicId') epicId:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
-    const input=parse(epicInput.partial(),body);
+    const {expectedRevision,...input}=parse(epicInput.partial().extend(revisionPatch),body);
     if (!Object.keys(input).length) throw new BadRequestException('Aucune modification.');
     const where=and(eq(epics.id,parse(uuid,epicId)),eq(epics.projectId,id));
     return (await this.db).transaction(async tx=>{
       await this.lockBacklog(tx,id);
       const [current]=await tx.select().from(epics).where(where);
       if(!current)throw new NotFoundException('Epic introuvable.');
+      checkRevision(current,expectedRevision,req.actor.kind==='human');
       if(current.closedAt&&input.criteria!==undefined&&input.criteria!==current.criteria)throw new ConflictException('Rouvre l’épic avant de changer ses critères de fin.');
       const [saved]=await tx.update(epics).set(input).where(where).returning();
-      return saved;
+      return withRevision(saved);
     });
   }
-  @Patch(':projectId/epics/:epicId/completion') async completeEpic(@Param('projectId') id:string,@Param('epicId') epicId:string,@Body() body:unknown){
+  @HumanEdit()
+  @Patch(':projectId/epics/:epicId/completion') async completeEpic(@Param('projectId') id:string,@Param('epicId') epicId:string,@Body() body:unknown,@Req() req:AtriumRequest){
     await this.loadProject(id);
     const input=parse(epicCompletion,body),where=and(eq(epics.id,parse(uuid,epicId)),eq(epics.projectId,id));
     return (await this.db).transaction(async tx=>{
       await this.lockBacklog(tx,id);
       const [current]=await tx.select().from(epics).where(where);
       if(!current)throw new NotFoundException('Epic introuvable.');
+      checkRevision(current,input.expectedRevision,req.actor.kind==='human');
       if(input.closed){
         if(!current.criteria.trim())throw new BadRequestException('Renseigne les critères de fin de l’épic avant de le terminer.');
         const [open]=await tx.select({id:tasks.id}).from(tasks).where(and(eq(tasks.projectId,id),eq(tasks.epicId,current.id),ne(tasks.status,'done'))).limit(1);
         if(open)throw new ConflictException('Termine les tâches de l’épic avant de clôturer ses critères.');
       }
       const [saved]=await tx.update(epics).set(input.closed?{closedAt:current.closedAt??new Date(),completionEvidence:input.evidence}:{closedAt:null,completionEvidence:''}).where(where).returning();
-      return saved;
+      return withRevision(saved);
     });
   }
+  @HumanEdit()
   @Post(':projectId/tasks') async createTask(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
     const data=parse(taskInput,body),db=await this.db;
@@ -314,10 +344,11 @@ export class AtriumController {
       return row;
     });
     await this.alertOnTask(saved);
-    return saved;
+    return withRevision(saved);
   }
+  @HumanEdit()
   @Patch(':projectId/tasks/:taskId') async updateTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest) {
-    const {expectedStatus,...data}=parse(taskPatch,body),db=await this.db;
+    const {expectedStatus,expectedRevision,...data}=parse(taskPatch,body),db=await this.db;
     const where=and(eq(tasks.id,parse(uuid,taskId)),eq(tasks.projectId,parse(uuid,id)));
     if (!Object.keys(data).length) throw new BadRequestException('Aucune modification.');
     await this.checkEpic(id,data.epicId);
@@ -326,6 +357,7 @@ export class AtriumController {
       const [current]=await tx.select().from(tasks).where(where).for('update');
       if(!current)throw new NotFoundException('Tâche introuvable.');
       if(expectedStatus&&current.status!==expectedStatus)throw new ConflictException('Le statut a changé entre-temps. Le tableau va être actualisé.');
+      checkRevision(current,expectedRevision,req.actor.kind==='human');
       this.checkDone({...current,...data});
       if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return {saved:current,current};
       const movingEpic=data.epicId!==undefined&&data.epicId!==current.epicId;
@@ -336,29 +368,32 @@ export class AtriumController {
       return {saved,current};
     });
     await this.alertOnTask(saved,current);
-    return saved;
+    return withRevision(saved);
   }
+  @HumanEdit()
   @Patch(':projectId/tasks/:taskId/order') async reorderTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest){
     await this.loadProject(id);
-    const {neighborId,direction}=parse(taskOrder,body),target=parse(uuid,taskId);
+    const {neighborId,direction,expectedRevision,expectedNeighborRevision}=parse(taskOrder,body),target=parse(uuid,taskId);
     return (await this.db).transaction(async tx=>{
       await this.lockBacklog(tx,id);
       const scope=eq(tasks.projectId,id);
       const [current]=await tx.select().from(tasks).where(and(scope,eq(tasks.id,target)));
       if(!current)throw new NotFoundException('Tâche introuvable.');
+      checkRevision(current,expectedRevision,req.actor.kind==='human');
       const sibling=current.epicId?eq(tasks.epicId,current.epicId):isNull(tasks.epicId);
       const comparison=direction==='up'?sql`${tasks.sortOrder} < ${current.sortOrder}`:sql`${tasks.sortOrder} > ${current.sortOrder}`;
       const sort=direction==='up'?desc:asc;
       const [neighbor]=await tx.select().from(tasks).where(and(scope,sibling,comparison))
         .orderBy(sort(tasks.sortOrder)).limit(1);
       if(neighbor?.id!==neighborId)throw new ConflictException('L’ordre a changé entre-temps. Actualise le backlog.');
+      checkRevision(neighbor,expectedNeighborRevision,req.actor.kind==='human');
       const swap=async (a:typeof current,b:typeof current)=>{
         const [row]=await tx.update(tasks).set({sortOrder:b.sortOrder}).where(and(scope,eq(tasks.id,a.id))).returning();
         await tx.insert(taskAudit).values({taskId:a.id,kind:'updated',...auditFields(req.actor),
           changes:{sortOrder:{before:String(a.sortOrder),after:String(row.sortOrder)}}});
         return row;
       };
-      return {task:await swap(current,neighbor),neighbor:await swap(neighbor,current)};
+      return {task:withRevision(await swap(current,neighbor)),neighbor:withRevision(await swap(neighbor,current))};
     });
   }
   @Get(':projectId/tasks/:taskId/history') async taskHistory(@Param('projectId') id:string,@Param('taskId') taskId:string,@Query('page') query:unknown){
@@ -367,20 +402,23 @@ export class AtriumController {
       .orderBy(desc(taskAudit.createdAt),desc(taskAudit.id)).limit(size+1).offset(page*size);
     return {entries:entries.slice(0,size),hasMore:entries.length>size};
   }
+  @HumanEdit()
   @Post(':projectId/tasks/:taskId/reviews') async review(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadTask(id,taskId);
     return (await this.db).transaction(async tx=>{
-      const [saved]=await tx.insert(reviews).values({...parse(reviewInput,body),taskId}).returning();
+      const data=parse(reviewInput,body);
+      const [saved]=await tx.insert(reviews).values({...data,reviewer:req.actor.kind==='human'?req.actor.name:data.reviewer,taskId}).returning();
       await tx.insert(taskAudit).values({taskId,kind:'reviewed',...auditFields(req.actor),changes:{
         reviewer:{before:null,after:saved.reviewer},verdict:{before:null,after:saved.verdict},version:{before:null,after:saved.version},
       }});
       return saved;
     });
   }
+  @HumanEdit()
   @Post(':projectId/memory') async saveMemory(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
     const data=parse(memoryInput,body);
-    const [saved]=await (await this.db).insert(projectMemory).values({...data,author:req.actor.kind==='assistant'?req.actor.name:data.author,projectId:id}).returning();
+    const [saved]=await (await this.db).insert(projectMemory).values({...data,author:req.actor.kind==='owner'?data.author:req.actor.name,projectId:id}).returning();
     return saved;
   }
   @Get(':projectId/memory/:memoryId/history') async memoryHistory(@Param('projectId') id:string,@Param('memoryId') memoryId:string,@Query('page') query:unknown){
@@ -393,6 +431,7 @@ export class AtriumController {
       .orderBy(desc(memoryRevisions.revision)).limit(size+1).offset(page*size);
     return {entries:entries.slice(0,size),hasMore:entries.length>size};
   }
+  @HumanEdit()
   @Patch(':projectId/memory/:memoryId') async updateMemory(@Param('projectId') id:string,@Param('memoryId') memoryId:string,@Body() body:unknown,@Req() req:AtriumRequest){
     await this.loadProject(id);
     const {expectedRevision,...changes}=parse(memoryPatch,body);

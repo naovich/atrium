@@ -14,6 +14,7 @@ if (!key||key.length<32) throw new Error('Configure an assistant token in ATRIUM
 const actor=process.env.ATRIUM_MCP_NAME??'Assistant MCP';
 const server=new McpServer({name:'atrium',version:'0.1.0'});
 const id=z.uuid();
+const revision=z.string().regex(/^[a-f0-9]{64}$/).describe('Valeur revision renvoyée par read_project avant de commencer la modification.');
 const title=z.string().trim().min(1).max(160);
 const details=z.string().trim().max(12000);
 const short=z.string().trim().max(250);
@@ -41,10 +42,10 @@ server.registerTool('save_project_report',{description:'Enregistrer un instantan
 server.registerTool('list_saved_reports',{description:'Lister les comptes rendus enregistrés d’un projet autorisé.',inputSchema:{projectId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,page})=>call('GET','/'+projectId+'/reports?page='+(page??0)));
 server.registerTool('read_saved_report',{description:'Lire un compte rendu enregistré d’un projet autorisé.',inputSchema:{projectId:id,reportId:id},annotations:{readOnlyHint:true}},({projectId,reportId})=>call('GET','/'+projectId+'/reports/'+reportId));
 server.registerTool('export_project',{description:'Exporter les données et décisions d’un projet autorisé en JSON.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/export'));
-server.registerTool('update_project',{description:'Mettre à jour la description et la prochaine action d’un projet existant.',inputSchema:{projectId:id, changes:z.strictObject({name:title.optional(),description:details.min(1).optional(),nextAction:details.optional(),links:details.optional()})}},({projectId,changes})=>call('PATCH','/'+projectId,changes));
+server.registerTool('update_project',{description:'Mettre à jour la description et la prochaine action d’un projet existant.',inputSchema:{projectId:id,expectedRevision:revision, changes:z.strictObject({name:title.optional(),description:details.min(1).optional(),nextAction:details.optional(),links:details.optional()})}},({projectId,changes,expectedRevision})=>call('PATCH','/'+projectId,{...changes,expectedRevision}));
 const epicData=z.strictObject({name:title,goal:details.optional(),criteria:details.optional(),priority:z.enum(priorities).optional()});
 server.registerTool('create_epic',{description:'Créer un epic pour un projet.',inputSchema:{projectId:id,epic:epicData}},({projectId,epic})=>call('POST','/'+projectId+'/epics',epic));
-server.registerTool('update_epic',{description:'Modifier l’objectif, les critères ou la priorité d’un epic.',inputSchema:{projectId:id,epicId:id,changes:epicData.partial()}},({projectId,epicId,changes})=>call('PATCH','/'+projectId+'/epics/'+epicId,changes));
+server.registerTool('update_epic',{description:'Modifier l’objectif, les critères ou la priorité d’un epic.',inputSchema:{projectId:id,epicId:id,expectedRevision:revision,changes:epicData.partial()}},({projectId,epicId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/epics/'+epicId,{...changes,expectedRevision}));
 const taskData=z.strictObject({
   name:title,epicId:id.nullable().optional(),description:details.optional(),criteria:details.optional(),evidence:details.optional(),
   nextAction:details.optional(),priority:z.enum(priorities).optional(),status:z.enum(stages).optional(),
@@ -52,7 +53,7 @@ const taskData=z.strictObject({
 });
 server.registerTool('create_task',{description:'Ajouter une tâche au backlog, avec ou sans epic.',inputSchema:{projectId:id,task:taskData}},({projectId,task})=>call('POST','/'+projectId+'/tasks',task));
 server.registerTool('read_task_history',{description:'Consulter les modifications d’une tâche, leurs auteurs et leur date.',inputSchema:{projectId:id,taskId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,taskId,page})=>call('GET','/'+projectId+'/tasks/'+taskId+'/history?page='+(page??0)));
-server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut et les preuves. Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,changes:taskData.partial()}},({projectId,taskId,changes})=>call('PATCH','/'+projectId+'/tasks/'+taskId,changes));
+server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut et les preuves. Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,expectedRevision:revision,changes:taskData.partial()}},({projectId,taskId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/tasks/'+taskId,{...changes,expectedRevision}));
 server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>call('POST','/'+projectId+'/memory',{...entry,author:actor}));
 server.registerTool('update_memory',{description:'Corriger une note en conservant sa version précédente.',inputSchema:{projectId:id,memoryId:id,expectedRevision:z.number().int().positive(),changes:z.strictObject({kind:z.enum(['decision','finding','blocker']).optional(),title:title.optional(),notes:details.min(1).optional(),source:details.optional()})}},({projectId,memoryId,expectedRevision,changes})=>call('PATCH','/'+projectId+'/memory/'+memoryId,{...changes,expectedRevision}));
 server.registerTool('read_memory_history',{description:'Consulter les versions précédentes et les auteurs des corrections.',inputSchema:{projectId:id,memoryId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,memoryId,page})=>call('GET','/'+projectId+'/memory/'+memoryId+'/history?page='+(page??0)));
