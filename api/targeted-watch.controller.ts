@@ -1,0 +1,28 @@
+import { Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { AccessGuard } from './projects';
+import { TargetedWatch } from './targeted-watch';
+
+type ActorRequest={actor:{kind:string}};
+const owner=(req:ActorRequest)=>{
+  if(req.actor.kind!=='owner')throw new ForbiddenException('Suivi et rapports réservés au propriétaire.');
+};
+
+@Controller('projects/:projectId/targeted-watches')
+@UseGuards(AccessGuard)
+export class TargetedWatchController {
+  constructor(private readonly watches:TargetedWatch){}
+  @Get() list(@Req() req:ActorRequest,@Param('projectId') id:string){owner(req);return this.watches.list(id);}
+  @Post() add(@Req() req:ActorRequest,@Param('projectId') id:string,@Body() data:unknown){owner(req);return this.watches.add(id,data);}
+  @Delete(':watchId') remove(@Req() req:ActorRequest,@Param('projectId') id:string,@Param('watchId') watchId:string){
+    owner(req);return this.watches.remove(id,watchId);
+  }
+}
+
+@Controller('report-schedules')
+@UseGuards(AccessGuard)
+export class ReportScheduleController {
+  constructor(private readonly watches:TargetedWatch){}
+  @Get() list(@Req() req:ActorRequest){owner(req);return this.watches.reports();}
+  @Post() plan(@Req() req:ActorRequest,@Body() data:unknown){owner(req);return this.watches.plan(data);}
+  @Patch(':id/stop') stop(@Req() req:ActorRequest,@Param('id') id:string){owner(req);return this.watches.stopReport(id);}
+}

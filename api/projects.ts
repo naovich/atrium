@@ -135,6 +135,7 @@ export class AtriumController {
     const marker=Date.now().toString(36)+'-'+randomUUID();
     if(current.blocked&&!before?.blocked)await this.alerts.emit(current.projectId,'taskBlocked','task:'+current.id+':block:'+marker,current.name+' est bloquée.');
     if(current.needsDecision&&!before?.needsDecision)await this.alerts.emit(current.projectId,'decisionNeeded','task:'+current.id+':decision:'+marker,current.name+' attend une décision.');
+    if(before&&(current.status!==before.status||current.blocked!==before.blocked||current.needsDecision!==before.needsDecision))await this.alerts.observeTask(current.id);
   }
   private owner(req:AtriumRequest){
     if(req.actor.kind!=='owner')throw new ForbiddenException('Le propriétaire gère les liens entre projets.');

@@ -65,3 +65,23 @@ Les créations, modifications, transitions et revues sont journalisées par le s
 - L’API REST expose les rapports instantanés `GET /api/projects/report` (portefeuille) et `GET /api/projects/:projectId/report`. Pour conserver un compte rendu horodaté, envoyer `POST /api/projects/:projectId/reports` avec `{"title":"Bilan de livraison"}` ; le serveur calcule le rapport courant et n’enregistre pas les relations vers d’autres projets. Consulter ensuite `GET /api/projects/:projectId/reports` et `GET /api/projects/:projectId/reports/:reportId`. Les outils MCP correspondants sont `portfolio_report`, `project_report`, `save_project_report`, `list_saved_reports` et `read_saved_report`.
 - **Corriger la note** conserve l’auteur original, enregistre l’ancienne version avec l’auteur de la correction et refuse les formulaires obsolètes (HTTP 409 ; recharger la note). Les outils MCP `update_memory` et `read_memory_history` emploient les mêmes droits.
 - **Exporter en JSON** télécharge les données visibles du projet (fiche, épiques, tickets, revues et mémoire courante), sans jeton ni configuration secrète. L’export est également disponible via l’API `GET /api/projects/:projectId/export` et l’outil MCP `export_project`.
+
+## Suivis ciblés et rapports programmés
+
+Dans **Alertes**, les préférences générales restent indépendantes des suivis ciblés.
+Le propriétaire peut suivre une tâche (nouveau blocage, décision ou passage à Terminé),
+une PR (changement d’état), une vérification CI importée (résultat), ou une échéance.
+La sélection d’une PR ou d’une vérification se fait à partir des événements Git déjà
+importés du projet. Les changements suivants deviennent visibles via synchronisation
+ou webhook ; aucune interrogation GitHub supplémentaire n’est déclenchée par le suivi.
+Un suivi démarre à l’état déjà connu et peut être retiré ; une échéance alerte une seule
+fois. Les alertes restent internes à Atrium.
+
+Depuis le **Portefeuille**, le propriétaire peut programmer un rapport interne couvrant
+plusieurs projets actifs. La première date est explicite et la cadence est de 24 h
+ou 7 jours (intervalle absolu, pas de correction automatique pour le changement
+d’heure). La base de données garde le dernier résultat et la prochaine exécution.
+Si le serveur est arrêté, le rapport est produit au redémarrage, sans dupliquer tous
+les rapports manqués. Les projets archivés ne figurent pas dans les rapports futurs.
+Le propriétaire peut arrêter une programmation ; le dernier résultat reste lisible.
+Aucune notification externe ni livraison de rapport hors de l’application n’est activée.

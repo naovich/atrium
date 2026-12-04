@@ -26,3 +26,9 @@ export interface GitActivity { repositories:Repository[]; events:GitEvent[] }
 export interface WatchSettings { taskBlocked:boolean; decisionNeeded:boolean; ciFailure:boolean }
 export interface Alert { id:string; kind:string; title:string; read:boolean; createdAt:string }
 export interface AlertFeed { settings:WatchSettings; alerts:Alert[] }
+
+export type WatchKind='task'|'pull_request'|'ci'|'deadline';
+export interface TargetedWatch { id:string; kind:WatchKind; title:string; dueAt:string|null; createdAt:string; fired:boolean }
+export type ReportFrequency='daily'|'weekly';
+export interface ReportSnapshot { generatedAt:string; projects:{id:string;name:string;nextAction:string;todo:number;active:number;completed:number;blocked:string[];decisions:string[]}[] }
+export interface ReportSchedule { id:string; title:string; frequency:ReportFrequency; projectIds:string[]; nextRunAt:string; enabled:boolean; latest:ReportSnapshot|null }

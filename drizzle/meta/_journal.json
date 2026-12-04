@@ -57,6 +57,13 @@
       "when": 1796351768233,
       "tag": "0007_memory_revisions",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796351768234,
+      "tag": "0008_targeted_watches",
+      "breakpoints": true
     }
   ]
 }

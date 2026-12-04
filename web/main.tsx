@@ -6,6 +6,7 @@ import { projectPath, readRoute, type View } from '../shared/navigation';
 import type { ProjectReport } from '../shared/report';
 import { MemoryHistory, PortfolioReport, ReportDetails } from './project-report';
 import './theme.css';
+import { ScheduledReportsPanel, TargetedWatchPanel } from './watch-panels';
 
 type GithubConnection = {state:'unavailable'|'unregistered'|'uninstalled'|'connected';installUrl?:string;accounts?:{login:string;selection:'all'|'selected'}[]};
 type Editor = {kind:'project';item?:Project;parentId?:string}|{kind:'epic';item?:Epic}|{kind:'epicCompletion';item:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory';item?:Memory};
@@ -656,6 +657,7 @@ function App(){
             {alertError&&<p role="alert" className="notice failure">{alertError}</p>}
             {alertNotice&&<p role="status">{alertNotice}</p>}
           </section>
+          <TargetedWatchPanel key={workspace.project.id} workspace={workspace} api={api}/>
           <section className="panel"><div className="section-head"><h2>Alertes reçues</h2><button className="soft" onClick={()=>void loadAlerts(workspace.project.id)}>Actualiser</button></div>
             {!alerts?.alerts.length&&<p className="empty">Aucune alerte.</p>}
             {alerts?.alerts.map(a=><article className="repo-row" key={a.id}><div><strong>{a.title}</strong><p>{new Date(a.createdAt).toLocaleString('fr-FR')}</p></div>
