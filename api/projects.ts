@@ -4,7 +4,8 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle
 import { z } from 'zod';
 import { priorities, stages, type TaskChange, type TaskAuditSource } from '../shared/model';
 import { importedTaskCode } from '../shared/task-code';
-import { epics, projectDependencies, projectMemory, projects, reviews, taskAudit, tasks } from './schema';
+import { epics, memoryRevisions, projectDependencies, projectMemory, projects, reviews, savedReports, taskAudit, tasks } from './schema';
+import { makeProjectReport } from './project-report';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
 import { localBrowser, localOrigin, type LocalHeaders } from './local';
@@ -31,6 +32,7 @@ const taskPatch=taskInput.partial().extend({expectedStatus:z.enum(stages).option
 const historyPage=z.coerce.number().int().min(0).max(1000).default(0);
 const reviewInput = z.strictObject({ reviewer:title, verdict:z.enum(['approved','changes']), version:short.min(1), notes:details.optional() });
 const memoryInput = z.strictObject({ kind:z.enum(['decision','finding','blocker']), title, notes:details.min(1), source:details.optional(), author:title });
+const memoryPatch = memoryInput.omit({author:true}).partial().extend({expectedRevision:z.number().int().positive()});
 function parse<T>(schema:z.ZodType<T>, input:unknown):T {
   const result = schema.safeParse(input);
   if (!result.success) throw new BadRequestException(result.error.issues.map(i=>i.path.join('.') + ': ' + i.message));
@@ -196,6 +198,13 @@ export class AtriumController {
     await (await this.db).delete(projectDependencies).where(and(eq(projectDependencies.projectId,id),eq(projectDependencies.dependencyId,parse(uuid,dependencyId))));
     return {linked:false};
   }
+  @Get('report') async portfolioReport(@Req() req:AtriumRequest) {
+    const visible=(await this.list(req)).filter(p=>!p.archived);
+    // Keep connection and memory pressure bounded for a large portfolio.
+    const reports=[];
+    for(const p of visible)reports.push(await this.report(p.id,req));
+    return {projects:reports};
+  }
   @Get(':projectId') async read(@Param('projectId') id:string,@Req() req:AtriumRequest) {
     const project=await this.loadProject(id),db=await this.db;
     const visible=req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds);
@@ -213,15 +222,42 @@ export class AtriumController {
     return { project:{...project,parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows, tasks:taskRows, reviews:reviewRows, memory };
   }
   @Get(':projectId/report') async report(@Param('projectId') id:string,@Req() req:AtriumRequest) {
-    const {project,tasks,memory,parent,children,dependencies}=await this.read(id,req);
-    const brief=(t:typeof tasks[number])=>({id:t.id,code:t.code,title:t.name,proof:t.evidence,nextAction:t.nextAction});
-    return {
-      project:project.name, description:project.description, nextAction:project.nextAction,parent,children,dependencies,
-      completed:tasks.filter(t=>t.status==='done').map(brief),
-      blocked:tasks.filter(t=>t.blocked).map(brief), needsDecision:tasks.filter(t=>t.needsDecision).map(brief),
-      inProgress:tasks.filter(t=>t.status==='doing'||t.status==='ai_review').map(brief),
-      decisions:memory.filter(m=>m.kind==='decision').map(m=>({id:m.id,title:m.title,source:m.source})),
-    };
+    const workspace=await this.read(id,req),db=await this.db;
+    const [activity]=await db.select({taskId:taskAudit.taskId,kind:taskAudit.kind,createdAt:taskAudit.createdAt,actorName:taskAudit.actorName})
+      .from(taskAudit).innerJoin(tasks,eq(tasks.id,taskAudit.taskId)).where(eq(tasks.projectId,workspace.project.id))
+      .orderBy(desc(taskAudit.createdAt),desc(taskAudit.id)).limit(1);
+    const [correction]=await db.select({memoryId:memoryRevisions.memoryId,createdAt:memoryRevisions.createdAt,editor:memoryRevisions.editor})
+      .from(memoryRevisions).innerJoin(projectMemory,eq(projectMemory.id,memoryRevisions.memoryId)).where(eq(projectMemory.projectId,workspace.project.id))
+      .orderBy(desc(memoryRevisions.createdAt)).limit(1);
+    return makeProjectReport(workspace,activity,correction);
+  }
+  @Get(':projectId/reports') async listSavedReports(@Param('projectId') id:string,@Query('page') query:unknown){
+    await this.loadProject(id);
+    const db=await this.db,page=parse(historyPage,query),size=30;
+    const entries=await db.select({id:savedReports.id,title:savedReports.title,author:savedReports.author,createdAt:savedReports.createdAt})
+      .from(savedReports).where(eq(savedReports.projectId,id)).orderBy(desc(savedReports.createdAt),desc(savedReports.id)).limit(size+1).offset(page*size);
+    return {entries:entries.slice(0,size),hasMore:entries.length>size};
+  }
+  @Get(':projectId/reports/:reportId') async readSavedReport(@Param('projectId') id:string,@Param('reportId') reportId:string){
+    await this.loadProject(id);
+    const [saved]=await (await this.db).select().from(savedReports).where(and(eq(savedReports.projectId,id),eq(savedReports.id,parse(uuid,reportId))));
+    if(!saved)throw new NotFoundException('Compte rendu introuvable.');
+    return saved;
+  }
+  @Post(':projectId/reports') async saveReport(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest){
+    const data=parse(z.strictObject({title}),body);
+    // Always compute a fresh snapshot server-side, with the current actor’s scope.
+    const report=await this.report(id,req);
+    // Related project details can be shared independently from the report's project.
+    // Avoid persisting cross-project visibility; a later reader may have fewer rights.
+    const sanitized={...report,parent:null,children:[],dependencies:[]};
+    const [saved]=await (await this.db).insert(savedReports).values({...data,projectId:report.id,author:auditFields(req.actor).actorName,report:sanitized}).returning();
+    return saved;
+  }
+  @Get(':projectId/export') async exportProject(@Param('projectId') id:string,@Req() req:AtriumRequest) {
+    const workspace=await this.read(id,req);
+    // Export only authenticated, project-scoped application data (no credentials or webhooks).
+    return {schemaVersion:1,exportedAt:new Date().toISOString(),...workspace};
   }
   @Post(':projectId/epics') async createEpic(@Param('projectId') id:string,@Body() body:unknown) {
     await this.loadProject(id);
@@ -346,5 +382,33 @@ export class AtriumController {
     const [saved]=await (await this.db).insert(projectMemory).values({...data,author:req.actor.kind==='assistant'?req.actor.name:data.author,projectId:id}).returning();
     return saved;
   }
+  @Get(':projectId/memory/:memoryId/history') async memoryHistory(@Param('projectId') id:string,@Param('memoryId') memoryId:string,@Query('page') query:unknown){
+    await this.loadProject(id);
+    const db=await this.db,page=parse(historyPage,query),size=30;
+    const where=and(eq(projectMemory.id,parse(uuid,memoryId)),eq(projectMemory.projectId,id));
+    if(!(await db.select({id:projectMemory.id}).from(projectMemory).where(where).limit(1)).length)
+      throw new NotFoundException('Note introuvable.');
+    const entries=await db.select().from(memoryRevisions).where(eq(memoryRevisions.memoryId,memoryId.toLowerCase()))
+      .orderBy(desc(memoryRevisions.revision)).limit(size+1).offset(page*size);
+    return {entries:entries.slice(0,size),hasMore:entries.length>size};
+  }
+  @Patch(':projectId/memory/:memoryId') async updateMemory(@Param('projectId') id:string,@Param('memoryId') memoryId:string,@Body() body:unknown,@Req() req:AtriumRequest){
+    await this.loadProject(id);
+    const {expectedRevision,...changes}=parse(memoryPatch,body);
+    if(!Object.keys(changes).length)throw new BadRequestException('Aucune correction.');
+    const db=await this.db,where=and(eq(projectMemory.id,parse(uuid,memoryId)),eq(projectMemory.projectId,id));
+    return db.transaction(async tx=>{
+      const [current]=await tx.select().from(projectMemory).where(where).for('update');
+      if(!current)throw new NotFoundException('Note introuvable.');
+      if(current.revision!==expectedRevision)throw new ConflictException('Cette note a changé. Recharge-la avant de corriger.');
+      if(Object.entries(changes).every(([key,value])=>current[key as keyof typeof changes]===value))return current;
+      const {kind,title,notes,source}=current;
+      const actor=auditFields(req.actor);
+      await tx.insert(memoryRevisions).values({memoryId:current.id,revision:current.revision,prior:{kind,title,notes,source},editor:actor.actorName,source:actor.source});
+      const [saved]=await tx.update(projectMemory).set({...changes,revision:current.revision+1}).where(where).returning();
+      return saved;
+    });
+  }
+
 }
 

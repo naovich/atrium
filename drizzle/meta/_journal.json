@@ -50,6 +50,13 @@
       "when": 1796351732352,
       "tag": "0006_backlog_order_epic_completion",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796351768233,
+      "tag": "0007_memory_revisions",
+      "breakpoints": true
     }
   ]
 }

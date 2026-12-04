@@ -13,7 +13,9 @@ export type TaskAuditSource = 'local' | 'owner_key' | 'assistant';
 export type TaskAuditKind = 'created' | 'updated' | 'reviewed';
 export interface TaskAuditEvent { id:string; taskId:string; actorName:string; source:TaskAuditSource; kind:TaskAuditKind; changes:Record<string,TaskChange>; createdAt:string }
 export interface Review { id:string; taskId:string; reviewer:string; verdict:'approved'|'changes'; version:string; notes:string; createdAt:string }
-export interface Memory { id:string; projectId:string; kind:'decision'|'finding'|'blocker'; title:string; notes:string; source:string; author:string; createdAt:string }
+export type MemorySnapshot = Pick<Memory,'kind'|'title'|'notes'|'source'>;
+export interface MemoryRevision { memoryId:string; revision:number; prior:MemorySnapshot; editor:string; source:TaskAuditSource; createdAt:string }
+export interface Memory { id:string; projectId:string; kind:'decision'|'finding'|'blocker'; title:string; notes:string; source:string; author:string; createdAt:string; revision:number }
 export type ProjectRef = Pick<Project,'id'|'name'|'archived'>;
 export interface Workspace { project:Project; parent:ProjectRef|null; children:ProjectRef[]; dependencies:ProjectRef[]; epics:Epic[]; tasks:Task[]; reviews:Review[]; memory:Memory[] }
 
