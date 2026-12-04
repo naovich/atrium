@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { alerts, gitEvents, projects, repositories, tasks, watches } from './schema';
 import { targetedWatches, reportSchedules } from './watch-schema';
 import { Storage } from './storage';
+import { BackgroundFailures, tickBackoff } from './background-failures';
 import type { ReportSnapshot } from '../shared/model';
 
 const uuid=z.uuid().transform(x=>x.toLowerCase());
@@ -34,11 +35,19 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
   private timer?:ReturnType<typeof setInterval>;
   private active?:Promise<void>;
   private cursor='';
+  private retryAt=0;
   private readonly logger=new Logger(TargetedWatch.name);
+  private readonly diagnostics=new BackgroundFailures(signal=>this.logger.warn(signal));
   constructor(private readonly storage:Storage){}
   onModuleInit(){
     const interval=process.env.NODE_ENV==='test'?250:15_000;
-    this.timer=setInterval(()=>{if(!this.active)this.active=this.tick().catch(()=>this.logger.error('Échec de la vérification des suivis.')).finally(()=>{this.active=undefined;});},interval);
+    this.timer=setInterval(()=>{
+      if(this.active||Date.now()<this.retryAt)return;
+      this.active=this.tick()
+        .then(()=>{this.diagnostics.recover('watch_tick');this.retryAt=0;})
+        .catch(error=>{this.retryAt=Date.now()+tickBackoff(interval,this.diagnostics.report('watch_tick',error));})
+        .finally(()=>{this.active=undefined;});
+    },interval);
     this.timer.unref();
   }
   async onModuleDestroy(){clearInterval(this.timer);await this.active;}
@@ -104,9 +113,13 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
   }
 
   async observeTask(taskId:string){
-    const db=await this.storage.db;
-    const rows=await db.select({id:targetedWatches.id}).from(targetedWatches).where(eq(targetedWatches.taskId,taskId));
-    for(const row of rows)await this.poll(row.id,new Date()).catch(()=>this.logger.error('Un suivi ciblé de tâche n’a pas pu être vérifié.'));
+    // Called after the task transaction. A notification failure must not make it appear to have rolled back.
+    try{
+      const db=await this.storage.db;
+      const rows=await db.select({id:targetedWatches.id}).from(targetedWatches).where(eq(targetedWatches.taskId,taskId));
+      this.diagnostics.recover('watch_task_lookup');
+      for(const row of rows)await this.poll(row.id,new Date()).catch(error=>this.diagnostics.report('watch_task_poll',error));
+    }catch(error){this.diagnostics.report('watch_task_lookup',error);}
   }
 
   private async tick(){
@@ -117,9 +130,9 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
         .where(and(eq(projects.archived,false),ne(targetedWatches.lastState,'notified'),this.cursor?gt(targetedWatches.id,this.cursor):undefined))
         .orderBy(asc(targetedWatches.id)).limit(300),
     ]);
-    for(const row of due)await this.runReport(row.id,now).catch(()=>this.logger.error('Un rapport programmé n’a pas pu être produit.'));
+    for(const row of due)await this.runReport(row.id,now).catch(error=>this.diagnostics.report('report_run',error));
     this.cursor=watchRows.length===300?watchRows.at(-1)!.id:'';
-    for(const row of watchRows)await this.poll(row.id,now).catch(()=>this.logger.error('Un suivi ciblé n’a pas pu être vérifié.'));
+    for(const row of watchRows)await this.poll(row.id,now).catch(error=>this.diagnostics.report('watch_poll',error));
   }
 
   private async poll(id:string,now:Date){
