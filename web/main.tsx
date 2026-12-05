@@ -212,7 +212,7 @@ function App(){
   const ready=local||!!key;
   const draftPage=route.view==='portfolio'&&route.draftId!==undefined;
   const draftDirty=useRef(false);
-  const draftHistory=useRef({href:location.pathname+location.search+location.hash,position:0,restoring:false});
+  const draftHistory=useRef({href:location.pathname+location.search+location.hash,position:Number.isSafeInteger(history.state?.atriumPosition)?Number(history.state.atriumPosition):0,restoring:false});
   const reportDraftDirty=useCallback((dirty:boolean)=>{draftDirty.current=dirty;},[]);
   const confirmDraftLeave=()=>!draftDirty.current||window.confirm('Le brouillon contient des modifications non enregistrées. Quitter sans les conserver ?');
 

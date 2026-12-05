@@ -59,6 +59,18 @@ test('le carnet privé conserve une dictée longue et crée explicitement un pro
   expect(JSON.stringify(reportsBefore)).not.toContain(marker);
   expect(JSON.stringify(await (await request.get('/api/drafts',{headers:owner})).json())).not.toContain(marker);
 
+  await page.reload();
+  await page.getByLabel('Clé d’accès').fill(ownerKey);
+  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  const notesField=page.getByRole('textbox',{name:'Notes',exact:true});
+  await expect(notesField).toHaveValue(notes);
+  await notesField.fill(notes+' Suite non enregistrée');
+  const cancelAfterReload=page.waitForEvent('dialog');
+  await page.evaluate(()=>history.back());
+  await (await cancelAfterReload).dismiss();
+  await expect(page).toHaveURL(new RegExp('/brouillons/'+id+'$'));
+  await expect(notesField).toHaveValue(notes+' Suite non enregistrée');
+  await notesField.fill(notes);
   await page.getByLabel('Titre (facultatif)').fill('Carnet structuré '+label);
   await page.getByRole('button',{name:'Enregistrer le brouillon'}).click();
   await expect(page.getByRole('status')).toContainText('Brouillon enregistré');
