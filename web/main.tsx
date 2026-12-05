@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { priorities, stages, stageLabels, type Access, type AlertFeed, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
-import { projectPath, readRoute, type View } from '../shared/navigation';
+import { draftPath, projectPath, readRoute, type View } from '../shared/navigation';
+import { DraftsView } from './drafts';
 import type { ProjectReport } from '../shared/report';
 import { MemoryHistory, PortfolioReport, ReportDetails } from './project-report';
 
@@ -209,6 +210,12 @@ function App(){
   const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
   const {view,projectId}=route;
   const ready=local||!!key;
+  const draftPage=route.view==='portfolio'&&route.draftId!==undefined;
+  const draftDirty=useRef(false);
+  const draftHistory=useRef({href:location.pathname+location.search+location.hash,position:0,restoring:false});
+  const reportDraftDirty=useCallback((dirty:boolean)=>{draftDirty.current=dirty;},[]);
+  const confirmDraftLeave=()=>!draftDirty.current||window.confirm('Le brouillon contient des modifications non enregistrées. Quitter sans les conserver ?');
+
   const workspace=loadedWorkspace?.project.id===projectId?loadedWorkspace:null;
   const [error,setError]=useState(''),[editError,setEditError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
   const [search,setSearch]=useState(''),[portfolioFilter,setPortfolioFilter]=useState<PortfolioFilter>('all'),[epicFilter,setEpicFilter]=useState('all'), [theme,setTheme]=useState(()=>localStorage.getItem('atrium-theme')==='light'?'light':'dark');
@@ -239,7 +246,7 @@ function App(){
         await refreshConnection();
         const marker=new URLSearchParams(location.search).get('github');
         if(marker==='error')setConnectionError('GitHub n’a pas pu enregistrer l’application. Réessaie depuis Atrium.');
-        if(marker)history.replaceState(null,'',location.pathname);
+        if(marker)history.replaceState(history.state,'',location.pathname);
       }catch(e){if(isLocal)setError((e as Error).message);}
       finally{setBooting(false);}
     }
@@ -284,9 +291,12 @@ function App(){
     setRoute(readRoute(pathname));setError('');setEditor(null);setReport(null);setPortfolioReport(null);
     setGit(null);setGitError('');setGitNotice('');setAlerts(null);setAlertError('');setAlertNotice('');
   }
-  function navigate(href:string){
-    if(location.pathname+location.hash===href)return;
-    history.pushState(null,'',href);
+  function navigate(href:string,alreadySaved=false){
+    if(location.pathname+location.hash===href||(!alreadySaved&&!confirmDraftLeave()))return;
+    draftDirty.current=false;
+    const nav=draftHistory.current;
+    nav.href=href;nav.position++;
+    history.pushState({atriumPosition:nav.position},'',href);
     updateRoute(location.pathname);
     window.scrollTo(0,0);
   }
@@ -295,9 +305,26 @@ function App(){
     e.preventDefault();navigate(e.currentTarget.pathname+e.currentTarget.hash);
   }
   useEffect(()=>{
-    const onPop=()=>updateRoute(location.pathname);
-    window.addEventListener('popstate',onPop);
-    return ()=>window.removeEventListener('popstate',onPop);
+    const nav=draftHistory.current;
+    history.replaceState({...history.state,atriumPosition:nav.position},'');
+    function onPop(event:PopStateEvent){
+      if(nav.restoring){nav.restoring=false;return;}
+      const position=Number.isSafeInteger(event.state?.atriumPosition)?Number(event.state.atriumPosition):null;
+      if(!confirmDraftLeave()){
+        if(position!==null&&position!==nav.position){nav.restoring=true;history.go(nav.position-position);}
+        else history.pushState({atriumPosition:nav.position},'',nav.href);
+        return;
+      }
+      draftDirty.current=false;nav.href=location.pathname+location.search+location.hash;nav.position=position??0;
+      if(position===null)history.replaceState({...history.state,atriumPosition:nav.position},'');
+      updateRoute(location.pathname);
+    }
+    function onUnload(event:BeforeUnloadEvent){
+      if(!draftDirty.current)return;
+      event.preventDefault();event.returnValue=true;
+    }
+    window.addEventListener('popstate',onPop);window.addEventListener('beforeunload',onUnload);
+    return ()=>{window.removeEventListener('popstate',onPop);window.removeEventListener('beforeunload',onUnload);};
   },[]);
   useEffect(()=>{
     if(!ready||!projectId){setWorkspace(null);setLoading(false);return;}
@@ -564,19 +591,22 @@ function App(){
       <nav aria-label="Navigation principale">
         {(Object.keys(viewLabels) as View[]).map((v,i)=>{
           const label=<><span aria-hidden="true">{['⌂','◇','≡','▥','○','↗','◉'][i]}</span>{viewLabels[v]}</>;
-          if(ready&&v==='portfolio')return <a key={v} href="/" onClick={follow} aria-current={v===view?'page':undefined}>{label}</a>;
+          if(ready&&v==='portfolio')return <a key={v} href="/" onClick={follow} aria-current={v===view&&!draftPage?'page':undefined}>{label}</a>;
           if(ready&&projectId&&v!=='portfolio')return <a key={v} href={projectPath(projectId,v)} onClick={follow} aria-current={v===view?'page':undefined}>{label}</a>;
           return <span className="nav-disabled" aria-disabled="true" key={v}>{label}</span>;
         })}
+        {ready&&owner&&<a href={draftPath()} onClick={follow} aria-current={draftPage?'page':undefined}><span aria-hidden="true">✎</span>Brouillons</a>}
       </nav>
-      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{access?.kind==='human'&&<span>{access.name}{access.role==='reader'?' · Lecture seule':''}</span>}{key&&<button className="text-button" onClick={()=>{setKey('');setAccess(null);setEditor(null);setProjects([]);setWorkspace(null);setReport(null);setPortfolioReport(null);setGit(null);}}>Verrouiller</button>}</div>
+      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{access?.kind==='human'&&<span>{access.name}{access.role==='reader'?' · Lecture seule':''}</span>}{key&&<button className="text-button" onClick={()=>{if(!confirmDraftLeave())return;draftDirty.current=false;setKey('');setAccess(null);setEditor(null);setProjects([]);setWorkspace(null);setReport(null);setPortfolioReport(null);setGit(null);}}>Verrouiller</button>}</div>
     </aside>
     <main className="main" id="atrium-main" ref={mainRef} tabIndex={-1} aria-busy={booting||loading}>
       {booting?<p role="status">Chargement…</p>:!key&&!local?<section className="panel login">
         <p className="eyebrow">ESPACE PRIVÉ</p><h1>Tous tes projets au même endroit.</h1><p>Saisis la clé d’accès de ton compte ou celle de l’instance Atrium.</p>
         <form onSubmit={login}><Field name="key" label="Clé d’accès" kind="password" required/><button className="primary" disabled={loading}>{loading?'Connexion…':'Ouvrir Atrium'}</button></form>
         {error&&<p role="alert" className="notice failure">{error}</p>}
-      </section>:<>
+      </section>:draftPage?(owner?<DraftsView activeId={route.view==='portfolio'?route.draftId??null:null} api={api} follow={follow}
+        navigate={navigate} onDirty={reportDraftDirty} onConverted={()=>{void api<PortfolioProject[]>('/projects').then(setProjects).catch(()=>{});}}/>:
+        <section className="panel"><h1>Brouillons</h1><p>Cette section est réservée au propriétaire.</p><a href="/" onClick={follow}>Retour au portefeuille</a></section>):<>
         {projectId&&<a href={workspace?.parent?projectPath(workspace.parent.id):'/'} onClick={follow} className="text-button project-back"><span aria-hidden="true">←</span> {workspace?.parent?'Retour à '+workspace.parent.name:'Retour aux projets'}</a>}
         <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name||'Fiche projet':viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
         {view==='portfolio'?(owner&&<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>):view==='project'?(writable&&<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>):view==='backlog'?(writable&&<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>):view==='board'?(writable&&<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>):view==='memory'?(writable&&<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>):null}</header>
@@ -604,6 +634,7 @@ function App(){
           {owner&&<ScheduledReportsPanel api={api} projects={projects} follow={follow}/>}
         </>}
         {view==='project'&&workspace&&<>
+          {owner&&workspace.originDraftId&&<p><a href={draftPath(workspace.originDraftId)} onClick={follow}>Voir le brouillon d’origine</a></p>}
           <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><UsefulLinks value={workspace.project.links}/></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button><button type="button" className="soft" onClick={()=>void exportProject()}>Exporter en JSON</button></section></div>
           <div className="metrics"><section className="panel"><span>Tâches terminées</span><strong>{done} / {workspace.tasks.length}</strong></section><section className="panel"><span>Bloquées</span><strong>{blocked}</strong></section></div>
           {report&&<section className="panel report"><h2>Compte rendu et reprise</h2><ReportDetails report={report} follow={follow}/></section>}

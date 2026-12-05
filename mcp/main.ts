@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { priorities, stages } from '../shared/model';
+import { draftNotesLimit,draftTitleLimit } from '../shared/drafts';
 
 const origin=new URL(process.env.ATRIUM_API_ORIGIN??'http://127.0.0.1:3000');
 if (origin.username || origin.password || origin.pathname!=='/' || origin.search || origin.hash ||
@@ -10,7 +11,9 @@ if (origin.username || origin.password || origin.pathname!=='/' || origin.search
   throw new Error('ATRIUM_API_ORIGIN must be an HTTPS origin or localhost.');
 }
 const key=process.env.ATRIUM_MCP_TOKEN;
-if (!key||key.length<32) throw new Error('Configure an assistant token in ATRIUM_MCP_TOKEN; do not use the owner key.');
+const intake=process.env.ATRIUM_MCP_DRAFT_INTAKE_TOKEN;
+if ((!key&&!intake)||(key&&key.length<32)||(intake&&intake.length<32)||(key&&key===intake))
+  throw new Error('Configure an assistant project token or a distinct draft intake token; do not use the owner key.');
 const actor=process.env.ATRIUM_MCP_NAME??'Assistant MCP';
 const server=new McpServer({name:'atrium',version:'0.1.0'});
 const id=z.uuid();
@@ -19,11 +22,11 @@ const title=z.string().trim().min(1).max(160);
 const details=z.string().trim().max(12000);
 const short=z.string().trim().max(250);
 
-async function call(method:string,path:string,body?:unknown){
+async function callApi(token:string,method:string,path:string,body?:unknown){
   try {
-    const response=await fetch(new URL('/api/projects'+path,origin),{
+    const response=await fetch(new URL('/api'+path,origin),{
       method,redirect:'error',signal:AbortSignal.timeout(10_000),
-      headers:{Authorization:'Bearer '+key, ...(body===undefined?{}:{'Content-Type':'application/json'})},
+      headers:{Authorization:'Bearer '+token, ...(body===undefined?{}:{'Content-Type':'application/json'})},
       body:body===undefined?undefined:JSON.stringify(body),
     });
     const data=await response.json().catch(()=>({message:'Réponse API illisible.'}));
@@ -32,6 +35,8 @@ async function call(method:string,path:string,body?:unknown){
     return {isError:true,content:[{type:'text' as const,text:'API Atrium indisponible.'}]};
   }
 }
+if(key){
+const call=(method:string,path:string,body?:unknown)=>callApi(key,method,'/projects'+path,body);
 server.registerTool('list_projects',{description:'Lister les projets accessibles à cet assistant.',inputSchema:{},annotations:{readOnlyHint:true}},()=>call('GET',''));
 server.registerTool('read_project',{description:'Lire la description, le backlog, la mémoire et les revues d’un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId));
 server.registerTool('read_alerts',{description:'Consulter les alertes et les préférences de surveillance d’un projet autorisé.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/alerts'));
@@ -57,5 +62,14 @@ server.registerTool('update_task',{description:'Actualiser une tâche, sa procha
 server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>call('POST','/'+projectId+'/memory',{...entry,author:actor}));
 server.registerTool('update_memory',{description:'Corriger une note en conservant sa version précédente.',inputSchema:{projectId:id,memoryId:id,expectedRevision:z.number().int().positive(),changes:z.strictObject({kind:z.enum(['decision','finding','blocker']).optional(),title:title.optional(),notes:details.min(1).optional(),source:details.optional()})}},({projectId,memoryId,expectedRevision,changes})=>call('PATCH','/'+projectId+'/memory/'+memoryId,{...changes,expectedRevision}));
 server.registerTool('read_memory_history',{description:'Consulter les versions précédentes et les auteurs des corrections.',inputSchema:{projectId:id,memoryId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,memoryId,page})=>call('GET','/'+projectId+'/memory/'+memoryId+'/history?page='+(page??0)));
+}
+if(intake){
+  server.registerTool('create_draft',{description:'Déposer un brouillon privé dans Atrium. Le titre est facultatif. Aucun projet ni dépôt Git n’est créé.',inputSchema:{
+    title:z.string().max(draftTitleLimit).optional(),notes:z.string().max(draftNotesLimit).optional(),
+  }},body=>callApi(intake,'POST','/drafts',body));
+  server.registerTool('append_draft',{description:'Ajouter le texte exact à un brouillon créé par cette clé. Inclure les sauts de ligne souhaités. Jamais de lecture, modification des notes existantes ou conversion.',inputSchema:{
+    draftId:id,expectedRevision:z.number().int().min(1),text:z.string().min(1).max(draftNotesLimit),
+  }},({draftId,...body})=>callApi(intake,'POST','/drafts/'+draftId+'/append',body));
+}
 void server.connect(new StdioServerTransport()).catch((error:unknown)=>{console.error(error);process.exitCode=1;});
 

@@ -19,7 +19,7 @@ export type MemorySnapshot = Pick<Memory,'kind'|'title'|'notes'|'source'>;
 export interface MemoryRevision { memoryId:string; revision:number; prior:MemorySnapshot; editor:string; source:TaskAuditSource; createdAt:string }
 export interface Memory { id:string; projectId:string; kind:'decision'|'finding'|'blocker'; title:string; notes:string; source:string; author:string; createdAt:string; revision:number }
 export type ProjectRef = Pick<Project,'id'|'name'|'archived'>;
-export interface Workspace { project:Project; parent:ProjectRef|null; children:ProjectRef[]; dependencies:ProjectRef[]; epics:Epic[]; tasks:Task[]; reviews:Review[]; memory:Memory[] }
+export interface Workspace { project:Project; originDraftId?:string; parent:ProjectRef|null; children:ProjectRef[]; dependencies:ProjectRef[]; epics:Epic[]; tasks:Task[]; reviews:Review[]; memory:Memory[] }
 
 
 export interface Repository { id:string; projectId:string; provider:RepositoryProvider; name:string; branch:string; private:boolean; lastSyncAt:string|null }

@@ -1,0 +1,18 @@
+.drafts-panel,.draft-stack,.draft-epic{display:grid;gap:1rem;min-width:0}
+.drafts-panel{max-width:70rem;margin-inline:auto;overflow-wrap:anywhere}
+.drafts-panel header{align-items:flex-start}
+.draft-stack{justify-items:start}
+.draft-stack .field,.draft-stack fieldset,.draft-epic{width:100%;min-width:0}
+.draft-stack fieldset,.draft-epic{border:1px solid var(--ui-border);border-radius:.5rem;padding:.8rem}
+.draft-stack textarea{min-height:6rem;width:100%;resize:vertical}
+.draft-stack textarea[rows="16"]{min-height:min(45vh,24rem);line-height:1.55}
+.draft-list{display:grid;gap:.8rem;list-style:none;padding:0;width:100%;margin:0}
+.draft-list li{display:grid;gap:.25rem;padding-block:.5rem;border-block-end:1px solid var(--ui-border)}
+.draft-hint,.draft-list small{color:var(--ui-muted)}
+.draft-archive{white-space:pre-wrap;overflow-wrap:anywhere}
+.draft-button-link{display:inline-flex;text-decoration:none;align-items:center}
+@media(max-width:700px){
+  .app:has(.drafts-panel){grid-template-columns:minmax(0,1fr)}
+  .app:has(.drafts-panel) :is(.sidebar,.main){min-width:0}
+  .drafts-panel{width:100%}
+}

@@ -5,7 +5,7 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { resolve } from 'node:path';
 import { sql } from 'drizzle-orm';
-import { projectRoute } from '../shared/navigation';
+import { draftRoute, projectRoute } from '../shared/navigation';
 import { AtriumController, AccessGuard } from './projects';
 import { Storage } from './storage';
 import { GitHub, GitHubController, WebhookController } from './github';
@@ -14,6 +14,7 @@ import { GitHubApp, GitHubAppController } from './github-app';
 import { localBrowser, type LocalHeaders } from './local';
 import { ReportScheduleController, TargetedWatchController } from './targeted-watch.controller';
 import { TargetedWatch } from './targeted-watch';
+import { DraftAccessGuard, DraftsController } from './drafts';
 import { AlertsController } from './alerts.controller';
 
 @Controller('health')
@@ -23,13 +24,18 @@ class HealthController { @Get() ready(){return {status:'ok'};} }
 class SessionController {
   @Get() mode(@Req() req:{headers:LocalHeaders}){return {local:localBrowser(req.headers)};}
 }
-@Module({ controllers:[HealthController,SessionController,AtriumController,GitHubController,GitHubAppController,WebhookController,AlertsController,TargetedWatchController,ReportScheduleController], providers:[Storage,AccessGuard,GitHub,GitHubApp,Alerts,TargetedWatch] })
+@Module({ controllers:[DraftsController,HealthController,SessionController,AtriumController,GitHubController,GitHubAppController,WebhookController,AlertsController,TargetedWatchController,ReportScheduleController], providers:[Storage,AccessGuard,DraftAccessGuard,GitHub,GitHubApp,Alerts,TargetedWatch] })
 class AtriumModule {}
 
 async function start() {
   const app = await NestFactory.create<NestExpressApplication>(AtriumModule, { rawBody:true });
   app.enableShutdownHooks();
   app.setGlobalPrefix('api');
+  // Allow long Unicode dictation on draft routes without raising the shared request limit.
+  const draftRequest=(req:{url?:string})=>/^\/api\/drafts(?:\/|\?|$)/iu.test(req.url??'');
+  const jsonRequest=(req:{headers:{'content-type'?:string}})=>/^application\/json(?:\s*;|$)/iu.test(req.headers['content-type']??'');
+  app.useBodyParser('json',{limit:'1mb',type:req=>draftRequest(req)&&jsonRequest(req)});
+  app.useBodyParser('json',{limit:'100kb',type:req=>!draftRequest(req)&&jsonRequest(req)});
   const db=await app.get(Storage).db;
   await db.execute(sql`select 1`);
   if(process.env.ATRIUM_SERVE_WEB==='true'){
@@ -37,7 +43,7 @@ async function start() {
     app.useStaticAssets(webRoot);
     // Serve the SPA for known project screens without swallowing unknown API/assets URLs.
     app.use((req:{method:string;path:string},res:{sendFile:(file:string)=>void},next:()=>void)=>{
-      if(req.method==='GET'&&projectRoute.test(req.path))res.sendFile(resolve(webRoot,'index.html'));
+      if(req.method==='GET'&&(projectRoute.test(req.path)||draftRoute.test(req.path)))res.sendFile(resolve(webRoot,'index.html'));
       else next();
     });
   }

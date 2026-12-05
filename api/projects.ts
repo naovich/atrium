@@ -4,7 +4,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle
 import { z } from 'zod';
 import { priorities, stages, type TaskChange, type TaskAuditSource } from '../shared/model';
 import { importedTaskCode } from '../shared/task-code';
-import { epics, memoryRevisions, projectDependencies, projectMemory, projects, reviews, savedReports, taskAudit, tasks } from './schema';
+import { epics, memoryRevisions, projectDependencies, projectDrafts, projectMemory, projects, reviews, savedReports, taskAudit, tasks } from './schema';
 import { makeProjectReport } from './project-report';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
@@ -45,7 +45,7 @@ const credentials = z.array(z.strictObject({
   name:title, sha256:z.string().regex(/^[a-f0-9]{64}$/),
   projectIds:z.array(uuid).min(1), role:z.enum(['reader','editor']),
 })).max(100);
-type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant'|'human';name:string;projectIds:string[];role:'reader'|'editor'};
+export type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant'|'human';name:string;projectIds:string[];role:'reader'|'editor'};
 const HUMAN_EDIT=Symbol('atrium:human-editor');
 export const HumanEdit=()=>SetMetadata(HUMAN_EDIT,true);
 const allowed=(actor:Actor,id:string)=>actor.kind==='owner'||actor.projectIds.includes(id);
@@ -76,6 +76,10 @@ export class AccessGuard implements CanActivate {
     if(new Set(digests).size!==digests.length)throw new Error('Duplicate credential across Atrium accounts.');
     if(new Set(this.humans.map(h=>h.name.toLowerCase())).size!==this.humans.length)
       throw new Error('Human account names must be unique.');
+  }
+  usesCredentialDigest(digest:string){
+    return [...this.agents,...this.humans].some(item=>item.sha256===digest)||
+      (this.key.length>=24&&createHash('sha256').update(this.key).digest('hex')===digest);
   }
   canActivate(ctx:ExecutionContext) {
     const http=ctx.switchToHttp();
@@ -237,7 +241,9 @@ export class AtriumController {
         .where(and(eq(projectDependencies.projectId,id),visible)).orderBy(asc(projects.name)),
     ]);
     const reviewRows=taskRows.length ? await db.select().from(reviews).where(inArray(reviews.taskId,taskRows.map(t=>t.id))).orderBy(desc(reviews.createdAt)) : [];
-    return { project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), reviews:reviewRows, memory };
+    const [origin]=req.actor.kind==='owner'?await (await this.db).select({id:projectDrafts.id}).from(projectDrafts)
+      .where(eq(projectDrafts.projectId,project.id)).limit(1):[];
+    return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), reviews:reviewRows, memory };
   }
   @Get(':projectId/report') async report(@Param('projectId') id:string,@Req() req:AtriumRequest) {
     const workspace=await this.read(id,req),db=await this.db;

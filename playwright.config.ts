@@ -27,7 +27,7 @@ export default defineConfig({
   webServer:[
     { command:'npm run start:api', url:'http://127.0.0.1:'+apiPort+'/api/health', timeout:35000,
       env:{PORT:apiPort,NODE_ENV:'test',ATRIUM_TEST_DB:postgresUrl?'postgres':'memory',
-        ...(postgresUrl?{DATABASE_URL:postgresUrl,ATRIUM_MIGRATE_ON_START:'true'}:{}),ATRIUM_ACCESS_KEY:'atrium-pilot-test-key-not-production',ATRIUM_AGENT_CREDENTIALS:agents,ATRIUM_HUMAN_CREDENTIALS:humans,GITHUB_WEBHOOK_SECRET:'atrium-test-webhook-secret-123456789'} },
+        ...(postgresUrl?{DATABASE_URL:postgresUrl,ATRIUM_MIGRATE_ON_START:'true'}:{}),ATRIUM_ACCESS_KEY:'atrium-pilot-test-key-not-production',ATRIUM_AGENT_CREDENTIALS:agents,ATRIUM_HUMAN_CREDENTIALS:humans,ATRIUM_DRAFT_INTAKE_SHA256:hash('atrium-test-draft-intake-token-distinct-12345'),GITHUB_WEBHOOK_SECRET:'atrium-test-webhook-secret-123456789'} },
     { command:'npm run dev:web -- --port '+webPort+' --strictPort', url:'http://127.0.0.1:'+webPort, timeout:35000,env:{ATRIUM_TEST_API_PORT:apiPort} },
   ],
 });

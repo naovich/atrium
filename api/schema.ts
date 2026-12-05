@@ -99,3 +99,12 @@ export const alerts = pgTable('project_alerts', {
   eventKey:text('event_key').notNull(), kind:text('kind').notNull(), title:text('title').notNull(),
   read:boolean('read').default(false).notNull(), createdAt:time(),
 },t=>[uniqueIndex('alert_project_event_once').on(t.projectId,t.eventKey),index('alerts_project_time_idx').on(t.projectId,t.createdAt)]);
+
+export const projectDrafts=pgTable('project_drafts',{
+  id:uuid('id').defaultRandom().primaryKey(),title:text('title').default('').notNull(),
+  notes:text('notes').default('').notNull(),revision:integer('revision').default(1).notNull(),
+  intakeOwned:boolean('intake_owned').default(false).notNull(),
+  projectId:uuid('project_id').references(()=>projects.id,{onDelete:'restrict'}).unique(),
+  createdAt:time(),updatedAt:timestamp('updated_at',{withTimezone:true}).defaultNow().notNull(),
+  convertedAt:timestamp('converted_at',{withTimezone:true}),
+},t=>[index('project_drafts_updated_idx').on(t.updatedAt)]);
