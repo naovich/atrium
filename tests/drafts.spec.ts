@@ -59,18 +59,6 @@ test('le carnet privé conserve une dictée longue et crée explicitement un pro
   expect(JSON.stringify(reportsBefore)).not.toContain(marker);
   expect(JSON.stringify(await (await request.get('/api/drafts',{headers:owner})).json())).not.toContain(marker);
 
-  await page.reload();
-  await page.getByLabel('Clé d’accès').fill(ownerKey);
-  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
-  const notesField=page.getByRole('textbox',{name:'Notes',exact:true});
-  await expect(notesField).toHaveValue(notes);
-  await notesField.fill(notes+' Suite non enregistrée');
-  const cancelAfterReload=page.waitForEvent('dialog');
-  await page.evaluate(()=>history.back());
-  await (await cancelAfterReload).dismiss();
-  await expect(page).toHaveURL(new RegExp('/brouillons/'+id+'$'));
-  await expect(notesField).toHaveValue(notes+' Suite non enregistrée');
-  await notesField.fill(notes);
   await page.getByLabel('Titre (facultatif)').fill('Carnet structuré '+label);
   await page.getByRole('button',{name:'Enregistrer le brouillon'}).click();
   await expect(page.getByRole('status')).toContainText('Brouillon enregistré');
@@ -135,6 +123,32 @@ test('la conversion concurrente ne crée qu’un projet et les comptes de projet
   expect((await (await request.get(path,{headers:owner})).json()).notes).toBe('  brouillon d’origine\n  ');
   expect((await request.post('/api/drafts',{headers:owner,data:{notes:'x'.repeat(120_001)}})).status()).toBe(400);
   expect((await request.post('/api/projects',{headers:owner,data:{name:'Limite',description:'x'.repeat(110_000)}})).status()).toBe(413);
+});
+
+test('annuler Retour après un rechargement garde la dictée courante',async({page})=>{
+  async function login(){
+    await page.getByLabel('Clé d’accès').fill(ownerKey);
+    await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  }
+  await page.goto('/brouillons');
+  await login();
+  await page.getByRole('link',{name:'Nouveau brouillon'}).click();
+  const notesField=page.getByRole('textbox',{name:'Notes',exact:true});
+  await notesField.fill('Dictée initiale');
+  await page.getByRole('button',{name:'Enregistrer le brouillon'}).click();
+  await expect(page).toHaveURL(/\/brouillons\/[0-9a-f-]{36}$/);
+  const href=page.url();
+  await page.reload();
+  await login();
+  await expect(notesField).toHaveValue('Dictée initiale');
+  await notesField.fill('Dictée initiale, suite non enregistrée');
+  const dialog=page.waitForEvent('dialog');
+  await page.evaluate(()=>history.back());
+  const confirmation=await dialog;
+  expect(confirmation.type()).toBe('confirm');
+  await confirmation.dismiss();
+  await expect(page).toHaveURL(href);
+  await expect(notesField).toHaveValue('Dictée initiale, suite non enregistrée');
 });
 
 test('MCP de dictée : création et ajout exacts sans lecture, projets ni conversion',async({request,baseURL})=>{
