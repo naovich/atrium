@@ -175,3 +175,32 @@ test('MCP de dictée : création et ajout exacts sans lecture, projets ni conver
     expect((await request.post('/api/drafts/'+created.id+'/convert',{headers:intake,data:{name:'Non',description:'Non',expectedRevision:current.revision}})).status()).toBe(403);
   }finally{await client.close();}
 });
+
+test('un collage trop long reste intégral et ne peut pas être enregistré par erreur',async({request,page})=>{
+  const marker='Brouillon limite '+randomUUID().slice(0,8);
+  const created=await request.post('/api/drafts',{headers:owner,data:{title:marker,notes:'Version enregistrée'}});
+  expect(created.status()).toBe(201);
+  const draft=await created.json();
+  await page.goto('/brouillons/'+draft.id);
+  await page.getByLabel('Clé d’accès').fill(ownerKey);
+  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  const notes=page.getByRole('textbox',{name:'Notes',exact:true});
+  await expect(notes).toHaveValue('Version enregistrée');
+  await notes.fill('a'.repeat(119_999));
+  await notes.press('End');
+  await page.keyboard.insertText('📝 fin intacte');
+  const over='a'.repeat(119_999)+'📝 fin intacte';
+  expect(await notes.inputValue()===over).toBe(true);
+  await expect(page.getByRole('alert')).toContainText('Rien n’a été coupé');
+  const save=page.getByRole('button',{name:'Enregistrer le brouillon'});
+  await expect(save).toBeDisabled();
+  await page.getByRole('form',{name:'Notes du brouillon'}).evaluate((form:HTMLFormElement)=>form.requestSubmit());
+  const read=async()=>await (await request.get('/api/drafts/'+draft.id,{headers:owner})).json();
+  expect((await read()).notes).toBe('Version enregistrée');
+  const allowed='a'.repeat(119_998)+'📝';
+  await notes.fill(allowed);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await save.click();
+  await expect(page.getByRole('status')).toContainText('Brouillon enregistré');
+  expect((await read()).notes===allowed).toBe(true);
+});

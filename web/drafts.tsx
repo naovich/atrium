@@ -76,6 +76,7 @@ function DraftEditor({id,api,follow,navigate,onConverted,onDirty}:Props&{id:stri
     [...lines(brief.tasks),...brief.epics.flatMap(epic=>lines(epic.tasks))].every(name=>name.length<=draftTitleLimit)
     &&brief.epics.every(epic=>Boolean(epic.name.trim()));
   const canWrite=!saved?.projectId&&!busy&&!stale;
+  const excessNotes=Math.max(0,fields.notes.length-draftNotesLimit);
   function change<K extends keyof Fields>(key:K,value:Fields[K]){
     setNotice('');setFields(previous=>({...previous,[key]:value}));
   }
@@ -88,7 +89,7 @@ function DraftEditor({id,api,follow,navigate,onConverted,onDirty}:Props&{id:stri
   }
   function save(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!canWrite||(!creating&&(!saved||!dirty)))return;
+    if(!canWrite||excessNotes>0||(!creating&&(!saved||!dirty)))return;
     void run(async signal=>{
       const clean={title:fields.title.trim(),notes:fields.notes};
       if(creating){
@@ -148,10 +149,12 @@ function DraftEditor({id,api,follow,navigate,onConverted,onDirty}:Props&{id:stri
       <h2>Notes d’origine</h2><p className="preserve draft-archive">{saved.notes||'Aucune note.'}</p>
     </div>:(creating||saved)&&<form className="panel draft-stack" aria-label="Notes du brouillon" onSubmit={save}>
       <label className="field">Titre (facultatif)<input value={fields.title} maxLength={draftTitleLimit} disabled={busy||converting} onChange={event=>change('title',event.currentTarget.value)}/></label>
-      <label className="field">Notes<textarea rows={16} maxLength={draftNotesLimit} value={fields.notes} disabled={busy||converting}
+      <label className="field">Notes<textarea rows={16} value={fields.notes} disabled={busy||converting} aria-invalid={excessNotes>0}
+        aria-describedby={excessNotes>0?"draft-notes-hint draft-notes-overflow":"draft-notes-hint"}
         onChange={event=>change('notes',event.currentTarget.value)} placeholder="Colle ta dictée ou écris librement…"/></label>
-      <p className="draft-hint">Tu peux dicter avec ton appareil ou coller du texte. Les sauts de ligne et le texte sont conservés. {fields.notes.length.toLocaleString('fr-FR')} / {draftNotesLimit.toLocaleString('fr-FR')}</p>
-      <div className="actions"><button className="primary" type="submit" disabled={!canWrite||converting||(!creating&&!dirty)}>Enregistrer le brouillon</button>
+      <p id="draft-notes-hint" className="draft-hint">Tu peux dicter avec ton appareil ou coller du texte. Les sauts de ligne et le texte sont conservés. {fields.notes.length.toLocaleString('fr-FR')} / {draftNotesLimit.toLocaleString('fr-FR')}</p>
+      {excessNotes>0&&<p id="draft-notes-overflow" role="alert" className="notice failure">Texte trop long de {excessNotes.toLocaleString("fr-FR")} caractère(s). Rien n’a été coupé. Copie ou retire le passage en trop avant d’enregistrer.</p>}
+      <div className="actions"><button className="primary" type="submit" disabled={!canWrite||converting||excessNotes>0||(!creating&&!dirty)}>Enregistrer le brouillon</button>
         {!creating&&!converting&&<button className="soft" type="button" disabled={!canWrite||dirty} onClick={()=>{
           setBrief({...emptyBrief,name:fields.title.trim()});setConverting(true);setNotice('');
         }}>Préparer la création du projet</button>}
