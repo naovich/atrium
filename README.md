@@ -14,9 +14,53 @@ Atrium centralise le suivi des projets, leur backlog et leur mémoire. Le but : 
 
 ## Assistants IA
 
-Atrium est la source de référence pour l’état des projets. Une API documentée doit permettre aux assistants autorisés de faire des comptes rendus, modifier le backlog et les tâches, surveiller les événements pertinents, et consigner le résultat des actions qui leur sont confiées. Un adaptateur MCP pourra exposer ces mêmes opérations aux assistants compatibles.
+Atrium conserve l’état des projets, leurs critères, leurs preuves et les prochaines actions pour qu’un autre assistant puisse reprendre sans l’historique du chat. L’instance hébergée est [atrium.omicroncreative.com](https://atrium.omicroncreative.com/). La copie du Mac est une instance distincte : elle n’est pas synchronisée automatiquement.
 
-Le premier pilote se fera avec **Alix** sur **Shenron** : lire le contexte depuis le chat, résumer l’état du projet, mettre à jour une tâche avec des preuves, puis vérifier qu’un autre assistant peut reprendre sans accéder à la conversation d’origine. Les écritures seront attribuées et les actions sensibles resteront soumises à des droits distincts.
+### 1. Donner accès à une IA
+
+Le propriétaire ouvre **Portefeuille → Clés des assistants IA → Gérer les clés**. Il crée une clé par assistant, avec un nom explicite, les projets autorisés et un rôle :
+
+- **Lecture** (`reader`) : consulter les projets, tâches, rapports et historiques.
+- **Modification** (`editor`) : lire et, sur les projets autorisés, créer ou modifier des épiques et tickets, enregistrer des notes ou des rapports. Les écritures sont attribuées au compte IA dans l’historique des tickets.
+
+Un sous-projet doit être autorisé explicitement. Les deux rôles n’ont ni accès propriétaire ni droit de gérer les clés ou de valider une revue humaine. La clé Atrium ne donne aucun droit GitHub, de fusion ou de déploiement. Elle ne donne pas non plus accès aux brouillons privés.
+
+La clé est affichée **une seule fois**. La transmettre par un canal privé adapté au client et la stocker dans son gestionnaire de secrets, jamais dans le README, un commit, un ticket ou une sortie de commande. Pour retirer l’accès, **Révoquer** dans le même panneau ; si une clé est perdue, en créer une nouvelle après révocation.
+
+### 2. Connecter le client
+
+**Avec MCP (recommandé si le client le prend en charge).** Dans un clone du dépôt, exécuter `npm ci` puis `npm run build:api`. Dans le client, configurer un serveur **stdio** avec :
+
+| Paramètre | Valeur |
+| --- | --- |
+| Commande | `node` |
+| Argument | Chemin absolu du clone, suivi de `/dist/api/mcp/main.js` |
+| Origine dans l’environnement du processus | `ATRIUM_API_ORIGIN=https://atrium.omicroncreative.com` (sans `/api`) |
+| Clé dans l’environnement privé du processus | `ATRIUM_MCP_TOKEN` fournie par le gestionnaire de secrets du client |
+
+Le pont MCP s’exécute dans l’environnement du client et appelle l’API distante en HTTPS ; il n’y a pas d’URL publique `/mcp` à renseigner. Commencer avec `list_projects`, puis `read_project`, `project_report` ou `read_task_history`. Avec un mandat d’édition, utiliser par exemple `update_task` ou `record_memory`.
+
+**Sans MCP.** Appeler l’API REST HTTPS avec le même jeton dans le header `Authorization: Bearer …`. Après avoir injecté `ATRIUM_MCP_TOKEN` depuis le coffre du client, tester un accès en lecture :
+
+```bash
+printf 'header = "Authorization: Bearer %s"\n' "${ATRIUM_MCP_TOKEN:?Clé IA manquante}" |
+  curl --config - --fail-with-body --silent --show-error \
+    'https://atrium.omicroncreative.com/api/projects'
+```
+
+| Besoin | Route REST |
+| --- | --- |
+| Lire la fiche et le backlog | `GET /api/projects/<projectId>` |
+| Obtenir un compte rendu | `GET /api/projects/<projectId>/report` |
+| Créer un ticket | `POST /api/projects/<projectId>/tasks` |
+| Modifier un ticket | `PATCH /api/projects/<projectId>/tasks/<taskId>` |
+| Relire son historique | `GET /api/projects/<projectId>/tasks/<taskId>/history?page=0` |
+
+Les écritures JSON utilisent `Content-Type: application/json`. Pour modifier un ticket, passer sa dernière `revision` dans `expectedRevision`, et ne changer que les champs demandés. Par exemple : `{"status":"doing","expectedRevision":"<revision relue>","nextAction":"Vérifier le parcours mobile"}`. Les valeurs de statut de l’API sont `todo`, `doing`, `ai_review` et `done` ; la revue humaine est suivie séparément. Relire le ticket après l’écriture. Un `401` demande de vérifier le jeton, un `403` le rôle ou l’action autorisée, un `404` l’identifiant **ou** le périmètre, et un `409` de relire la fiche avant de modifier de nouveau.
+
+### 3. Guider un nouvel assistant
+
+Le [skill Atrium](.agents/skills/atrium/SKILL.md) est versionné dans le dépôt. Charger sa fiche dans le client compatible, ou la lire comme procédure de démarrage. Il couvre la reprise d’un ticket, les preuves et les écritures concurrentes. Le skill ne configure ni l’accès ni les autorisations à lui seul. Voir aussi le [guide de livraison entre assistants](docs/assistant-delivery.md).
 
 ## Stack technique retenue
 
@@ -28,7 +72,7 @@ Le premier pilote se fera avec **Alix** sur **Shenron** : lire le contexte depui
 
 ## État du dépôt
 
-La branche principale est `main`. Cette branche contient la première tranche locale : projets, epics, tâches, revues humaines, mémoire et compte rendu. Un serveur MCP local avec droits par projet est disponible. La lecture GitHub et les alertes internes sont disponibles après configuration. La connexion d’Alix depuis son chat reste à valider sur une instance accessible.
+La branche principale est `main`. Les mises en production sont pilotées par GitHub Actions. L’API HTTPS et les droits IA par projet ont été vérifiés sur l’instance hébergée. La lecture GitHub et les alertes internes dépendent de la configuration de l’instance.
 
 - [Lancer et tester Atrium](DEVELOPMENT.md)
 - [Backlog produit et technique](BACKLOG.md)

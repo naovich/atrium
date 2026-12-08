@@ -21,14 +21,14 @@ Le serveur écoute sur localhost. La clé propriétaire est un garde-fou de dév
 Modifier web/theme.css pour ajuster les rôles visuels. Les composants consomment les couleurs sémantiques Tailwind ; le mode clair montre une seconde palette sans dupliquer les composants.
 
 
-## Connecter un client MCP local
+## Connecter un client MCP à l’instance de développement
 
 1. Créer le projet à partager et noter son identifiant (dans la réponse de l’API propriétaire).
 2. Générer un secret aléatoire distinct de la clé propriétaire et calculer son empreinte SHA-256. Ajouter dans .env une variable ATRIUM_AGENT_CREDENTIALS contenant un tableau JSON : un objet par assistant, avec name, role (reader ou editor), projectIds (liste d’UUID autorisés) et sha256 (l’empreinte hexadécimale, pas le secret).
 3. Recompiler et redémarrer l’API. Configurer le client pour démarrer la commande node avec le chemin absolu de dist/api/mcp/main.js, et définir dans son environnement ATRIUM_MCP_TOKEN (le secret de cet assistant) et ATRIUM_API_ORIGIN (par défaut http://127.0.0.1:3000). Ne jamais mettre ces secrets dans Git ou dans le front.
 4. Appeler list_projects, puis read_project ou project_report. Un assistant editor peut créer/modifier un epic ou une tâche et consigner un résultat. Le nom d’auteur de ses entrées mémoire est attribué côté serveur. Un assistant reader ne peut rien modifier. Les deux ne voient que les projets autorisés et ne peuvent pas ajouter une revue humaine.
 
-Ce transport MCP est local (stdio). Il ne signifie pas que ce chat est déjà connecté à Atrium. Le pilote réel demandera une instance accessible et une connexion autorisée ; l’application locale n’est pas à publier telle quelle.
+Le processus MCP est local (stdio), mais l’API peut être distante via HTTPS. Pour l’instance hébergée et la création des clés depuis l’interface, voir [Assistants IA](README.md#assistants-ia). Ne pas exposer l’instance de développement.
 
 ## Comptes humains nominatifs (instance privée)
 
