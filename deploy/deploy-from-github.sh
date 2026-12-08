@@ -52,17 +52,48 @@ compose(){ docker compose --project-directory /srv/apps/atrium --project-name at
 compose "$candidate" config --quiet
 compose "$compose_file" config --quiet
 
-# Do not create another data volume if the operator has not formally migrated the stack.
-db_container="$(compose "$compose_file" ps --status running -q db)"
+# Permit recovery of a stopped app, but never bootstrap an empty/new database.
+volume=atrium-production_pgdata
+[[ "$(docker volume inspect "$volume" --format '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}')" == atrium-production/pgdata ]] ||
+  { echo 'Existing migrated PostgreSQL volume required.' >&2; exit 65; }
+db_container="$(compose "$compose_file" ps --all -q db)"
 app_container="$(compose "$compose_file" ps --status running -q app)"
-[[ -n "$db_container" && -n "$app_container" ]] || { echo 'Existing migrated stack required.' >&2; exit 65; }
-[[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$db_container")" == atrium-production_pgdata ]] ||
-  { echo 'Existing PostgreSQL volume not mounted; no deployment attempted.' >&2; exit 65; }
-[[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/atrium"}}{{.Source}}{{end}}{{end}}' "$app_container")" == /srv/apps/atrium/state ]] ||
-  { echo 'Existing app still uses another state directory; no deployment attempted.' >&2; exit 65; }
-previous="$(docker inspect --format '{{.Config.Image}}' "$app_container")"
-[[ "$previous" =~ ^ghcr\.io/naovich/atrium(:[0-9a-f]{40}|@sha256:[0-9a-f]{64})$ ]] || { echo 'Cannot identify a known previous image.' >&2; exit 65; }
-docker image inspect "$previous" >/dev/null
+previous=''
+if [[ -n "$app_container" ]]; then
+  [[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/atrium"}}{{.Source}}{{end}}{{end}}' "$app_container")" == /srv/apps/atrium/state ]] ||
+    { echo 'Existing app still uses another state directory; no deployment attempted.' >&2; exit 65; }
+  previous="$(docker inspect --format '{{.Config.Image}}' "$app_container")"
+  [[ "$previous" =~ ^ghcr\.io/naovich/atrium(:[0-9a-f]{40}|@sha256:[0-9a-f]{64})$ ]] || { echo 'Cannot identify a known previous image.' >&2; exit 65; }
+  docker image inspect "$previous" >/dev/null
+fi
+
+db_image="$(compose "$candidate" config --images db)"
+[[ "$db_image" =~ ^postgres:17\.[0-9]+-alpine[0-9]+\.[0-9]+$ ]] || { echo 'Expected a pinned PostgreSQL 17 image.' >&2; exit 65; }
+compose "$candidate" pull db
+# Read PG_VERSION and the control file from a read-only mount before any start.
+docker run --rm --network none --read-only --mount "type=volume,source=$volume,target=/existing,readonly" \
+  --entrypoint sh "$db_image" -ec '[ "$(cat /existing/PG_VERSION)" = 17 ] && test -s /existing/global/pg_control' ||
+  { echo 'Mounted volume is not an initialized PostgreSQL 17 cluster.' >&2; exit 65; }
+
+verify_mounted_volume() {
+  [[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$1")" == "$volume" ]]
+}
+if [[ -n "$db_container" ]]; then
+  verify_mounted_volume "$db_container" || { echo 'Existing PostgreSQL container uses another volume.' >&2; exit 65; }
+  if [[ "$(docker inspect --format '{{.State.Running}}' "$db_container")" != true ]]; then
+    docker start "$db_container" >/dev/null
+  fi
+else
+  compose "$candidate" up -d --no-deps --no-build --pull never --wait --wait-timeout 120 db
+  db_container="$(compose "$candidate" ps --status running -q db)"
+  [[ -n "$db_container" ]] && verify_mounted_volume "$db_container" || exit 65
+fi
+ready=0
+for ((i=0;i<30;i++)); do
+  if docker exec "$db_container" pg_isready -q -U atrium -d atrium; then ready=1; break; fi
+  sleep 2
+done
+[[ "$ready" == 1 ]] || { echo 'PostgreSQL was not ready for a backup.' >&2; exit 65; }
 
 # Keep backups away from web paths; do not print their contents or copy them back to CI.
 backup_dir="$HOME/backups/atrium"
@@ -93,7 +124,11 @@ public_smoke(){
   [[ "$code" == 401 ]]
 }
 if ! compose "$candidate" up -d --no-build --pull never --remove-orphans --wait --wait-timeout 160 || ! public_smoke; then
-  echo 'Deployment failed. Trying the previous application image once; the database is never restored automatically.' >&2
+  echo 'Deployment failed. The database is never restored automatically.' >&2
+  if [[ -z "$previous" ]]; then
+    echo 'No app was running before recovery. The verified database backup was retained.' >&2
+    exit 1
+  fi
   if ATRIUM_IMAGE="$previous" compose "$old_compose" up -d --no-deps --no-build --pull never --wait --wait-timeout 120 app && public_smoke; then
     echo 'Previous app is responding. The deploy remains failed; review migrations before retrying.' >&2
   else

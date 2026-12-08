@@ -26,8 +26,19 @@ function fixture(t, scenario) {
   put('flock',':');
   put('docker',`
     printf '%s|%s\\n' "${'$'}{ATRIUM_IMAGE:-}" "$*" >> "$TRACE"
-    if [[ "$*" == *'ps --status running -q db' ]]; then echo db-id; exit; fi
-    if [[ "$*" == *'ps --status running -q app' ]]; then echo app-id; exit; fi
+    if [[ "$*" == *'config --images db'* ]]; then echo postgres:17.12-alpine3.24; exit; fi
+    if [[ "$*" == *'volume inspect'* ]]; then
+      if [[ "$SCENARIO" == missing-volume ]]; then exit 1; fi
+      echo atrium-production/pgdata; exit
+    fi
+    if [[ "$1" == run && "$SCENARIO" == empty-volume ]]; then exit 1; fi
+    if [[ "$*" == *'ps --all -q db' && "$SCENARIO" == cold-db ]]; then exit; fi
+    if [[ "$*" == *'ps --all -q db' || "$*" == *'ps --status running -q db' ]]; then echo db-id; exit; fi
+    if [[ "$*" == *'ps --status running -q app' ]]; then
+      if [[ "$SCENARIO" != cold-app && "$SCENARIO" != cold-db ]]; then echo app-id; fi
+      exit
+    fi
+    if [[ "$*" == *'.State.Running'* ]]; then echo true; exit; fi
     if [[ "$*" == *'inspect --format'*'/var/lib/postgresql/data'* ]]; then
       if [[ "$SCENARIO" == wrong-volume ]]; then echo unexpected; else echo atrium-production_pgdata; fi
       exit
@@ -74,7 +85,7 @@ test('release backs up PostgreSQL before restarting the app and persists the val
   assert.equal(fs.readFileSync(join(dir,'.env.production'),'utf8'),'POSTGRES_PASSWORD=fake\n');
 });
 test('migration and backup checks prevent any rollout against the wrong volume or missing backup',t=>{
-  for(const scenario of ['wrong-volume','bad-backup']){
+  for(const scenario of ['wrong-volume','bad-backup','missing-volume','empty-volume']){
     const {dir,outcome,calls}=fixture(t,scenario);
     assert.notEqual(outcome.status,0);
     assert.doesNotMatch(calls,/up -d/);
@@ -89,4 +100,16 @@ test('a failed rollout attempts one app-only rollback and never restores the dat
   assert.match(calls,/pg_restore --list/);
   assert.equal(fs.readFileSync(join(dir,'compose.production.yaml'),'utf8'),'old config');
   assert.equal(fs.existsSync(join(dir,'.atrium-release.env')),false);
+});
+
+test('recovers a stopped app and an absent DB container without bootstrapping a new database',t=>{
+  for(const scenario of ['cold-app','cold-db']){
+    const {dir,outcome,calls}=fixture(t,scenario);
+    assert.equal(outcome.status,0,outcome.stderr);
+    assert.match(calls,/source=atrium-production_pgdata,target=\/existing,readonly/);
+    const backup=calls.indexOf('pg_dump');
+    assert.ok(backup>=0&&backup<calls.indexOf('--remove-orphans'));
+    if(scenario==='cold-db')assert.ok(calls.indexOf('--wait-timeout 120 db')<backup);
+    assert.equal(fs.readFileSync(join(dir,'compose.production.yaml'),'utf8'),'new config');
+  }
 });

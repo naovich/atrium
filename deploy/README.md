@@ -41,7 +41,9 @@ uniquement le fichier Compose candidat au serveur, avec la clé d’hôte
 
 Le script :
 1. Vérifie le répertoire, le projet Compose, le fichier d’environnement, la
-   présence du volume PostgreSQL existant et l’image précédente.
+   présence du volume PostgreSQL existant et l’image précédente, si l’app tourne.
+   Une pile arrêtée peut redémarrer : le workflow vérifie en lecture seule que
+   le volume contient déjà une base PostgreSQL 17, puis démarre la base si nécessaire.
 2. Prend une sauvegarde privée PostgreSQL avant tout redémarrage ou migration
    et vérifie que son catalogue est lisible par `pg_restore`. Les sauvegardes
    se trouvent dans `~/backups/atrium` (cinq dernières après succès ; conservées
@@ -51,7 +53,7 @@ Le script :
    sans build. Le tag et le digest appliqués sont consignés dans
    `.atrium-release.env`, un fichier non secret distinct de l’env administré.
 4. Vérifie la disponibilité HTTPS de l’API et le refus d’un accès anonyme.
-   Si le démarrage ou ce contrôle échoue, retente une fois avec l’ancienne
+   Si le démarrage ou ce contrôle échoue, retente, si l’application tournait avant le déploiement, une fois avec l’ancienne
    image de l’app. Une migration SQL peut rendre l’ancienne image incompatible :
    le job reste en échec, et **aucune restauration de base n’est automatique**.
    Contacter l’admin si l’app ne revient pas en état sain.
