@@ -11,7 +11,7 @@ Ne pas activer l’accès local sur le serveur.
 2. Préparer `.env.production` (mode 600) avec `ATRIUM_IMAGE` (image du commit
    validé), `ATRIUM_PUBLIC_ORIGIN`, `ATRIUM_OWNER_NAME` et un
    `POSTGRES_PASSWORD` hexadécimal aléatoire de 32 octets.
-3. Générer séparément une clé propriétaire hexadécimale aléatoire de 32 octets,
+3. Générer séparément une clé propriétaire hexadécimale minuscule aléatoire de 32 octets,
    la garder dans un coffre et enregistrer seulement son SHA-256 (sans compter
    un retour à la ligne) dans `secrets/owner.sha256`. Initialiser
    `state/agent-keys.json` avec `[]` si le fichier n’existe pas.

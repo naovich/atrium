@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Post, Req, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { inArray } from 'drizzle-orm';
@@ -39,7 +39,8 @@ export class AgentKeysController{
   private owner(headers:LocalHeaders,res:Headers,write:boolean){
     res.setHeader('Cache-Control','no-store');
     if(!file())throw new NotFoundException();
-    if(headers.authorization||!browserOwner(headers,write))throw new ForbiddenException('Session propriétaire requise.');
+    if(headers.authorization)throw new ForbiddenException('Session propriétaire requise.');
+    if(!browserOwner(headers,write))throw new UnauthorizedException('Session propriétaire requise.');
   }
   @Get() list(@Req() req:{headers:LocalHeaders},@Res({passthrough:true}) res:Headers){
     this.owner(req.headers,res,false);
@@ -53,6 +54,7 @@ export class AgentKeysController{
     const rows=await(await this.storage.db).select({id:projects.id}).from(projects).where(inArray(projects.id,projectIds));
     if(rows.length!==projectIds.length)throw new BadRequestException('Un ou plusieurs projets sont introuvables.');
     this.owner(req.headers,res,true);
+    // One instance, one Node event loop: no awaits between read and atomic replace.
     const keys=managedAgentKeys();
     if(keys.length>=100)throw new BadRequestException('100 clés au maximum.');
     const secret='atrium_ia_'+randomBytes(32).toString('hex');

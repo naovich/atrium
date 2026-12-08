@@ -11,6 +11,7 @@ services:
     environment:
       DATABASE_URL: postgres://atrium:${POSTGRES_PASSWORD:?Set a random hex PostgreSQL password}@db:5432/atrium
       ATRIUM_MIGRATE_ON_START: "true"
+      ATRIUM_SERVE_WEB: "true"
       ATRIUM_PUBLIC_ORIGIN: ${ATRIUM_PUBLIC_ORIGIN:?Set the exact HTTPS origin}
       ATRIUM_OWNER_NAME: ${ATRIUM_OWNER_NAME:-Propriétaire}
       ATRIUM_OWNER_SHA256_FILE: /run/atrium/owner.sha256

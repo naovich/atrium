@@ -10,3 +10,6 @@ secrets
 state
 deploy/secrets
 deploy/state
+
+.env.production
+**/.env.production

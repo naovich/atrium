@@ -59,10 +59,10 @@ export class SessionController{
     if(!allowed(req.headers,true))throw new ForbiddenException();
     const now=Date.now();
     if(now-windowStart>=60_000){windowStart=now;failed=0;}
-    if(failed>=12)throw new HttpException('Trop de tentatives. Réessaie dans une minute.',429);
     const secret=body&&typeof body==='object'&&'key' in body?body.key:null;
     if(typeof secret!=='string'||!/^[a-f0-9]{64}$/.test(secret)||
       !timingSafeEqual(Buffer.from(hash(secret),'hex'),Buffer.from(productionOwnerDigest(),'hex'))){
+      if(failed>=12)throw new HttpException('Trop de tentatives. Réessaie dans une minute.',429);
       failed++;
       throw new UnauthorizedException('Clé d’accès invalide.');
     }

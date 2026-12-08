@@ -10,3 +10,6 @@ test-results/
 /deploy/state/
 /secrets/
 /state/
+
+.env.production
+**/.env.production
