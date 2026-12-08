@@ -4,17 +4,17 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin
 umask 077
 
-[[ "${SSH_ORIGINAL_COMMAND:-}" == deploy-atrium ]]
-IFS= read -r digest
-IFS= read -r registry_user
-IFS= read -r registry_token
-[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-[[ "$registry_user" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]]
-[[ "$registry_token" =~ ^[A-Za-z0-9_]{20,300}$ ]]
+[[ "${SSH_ORIGINAL_COMMAND:-}" == deploy-atrium ]] || exit 64
+IFS= read -r digest || exit 64
+IFS= read -r registry_user || exit 64
+IFS= read -r registry_token || exit 64
+[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 64
+[[ "$registry_user" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] || exit 64
+[[ "$registry_token" =~ ^[A-Za-z0-9_]{20,300}$ ]] || exit 64
 exec 0</dev/null
 cd /srv/apps/atrium
-[[ -f .env.production && ! -L .env.production && "$(stat -c '%a:%u' .env.production)" == 600:0 ]]
-[[ -f compose.production.yaml && ! -L compose.production.yaml && "$(stat -c '%u' compose.production.yaml)" == 0 ]]
+[[ -f .env.production && ! -L .env.production && "$(stat -c '%a:%u' .env.production)" == 600:0 ]] || exit 64
+[[ -f compose.production.yaml && ! -L compose.production.yaml && "$(stat -c '%u' compose.production.yaml)" == 0 ]] || exit 64
 exec 9>.deploy.lock
 flock -n 9
 docker_config="$(mktemp -d)"
