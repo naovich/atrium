@@ -71,15 +71,15 @@ jobs:
         env:
           ATRIUM_DIGEST: ${{ needs.publish.outputs.digest }}
           RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
-          SSH_USER: ${{ vars.ATRIUM_SSH_USER }}
-          SSH_HOST: ${{ vars.ATRIUM_SSH_HOST }}
-          SSH_KNOWN_HOSTS: ${{ secrets.ATRIUM_SSH_KNOWN_HOSTS }}
-          SSH_KEY: ${{ secrets.ATRIUM_SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
-          [[ "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]
+          [[ ( "$SSH_USER" == deploy || "$SSH_USER" == atrium-deploy ) && "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo 'SSH_USER must be deploy or atrium-deploy, with a valid SSH_HOST.' >&2; exit 1; }
           [[ "$ATRIUM_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && -n "$SSH_KEY" && -n "$SSH_KNOWN_HOSTS" ]]
           umask 077
           ssh_dir="$(mktemp -d)"
@@ -90,7 +90,7 @@ jobs:
             ssh -T -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
               -o ConnectTimeout=15 -o StrictHostKeyChecking=yes \
               -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-              "$SSH_USER@$SSH_HOST" deploy-atrium
+              "$SSH_USER@$SSH_HOST" /usr/local/sbin/atrium-deploy-ssh
       - name: Vérifier HTTPS et le contrôle d’accès
         run: |
           set -euo pipefail

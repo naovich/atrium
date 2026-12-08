@@ -48,26 +48,25 @@ La publication GHCR est automatique. Le job qui contacte le VPS reste désactiv�
 si la variable du dépôt `ATRIUM_AUTO_DEPLOY_ENABLED` ne vaut pas `true`. Ne
 l’activer qu’une fois le DNS, le TLS, la configuration et la restauration initiale prêts.
 
-Préparer l’environnement GitHub Actions `production` limité à `main`. Y créer
-les variables `ATRIUM_SSH_HOST` et `ATRIUM_SSH_USER`, ainsi que les secrets
-`ATRIUM_SSH_KEY` et `ATRIUM_SSH_KNOWN_HOSTS`. La clé privée doit être dédiée à
-Atrium. Vérifier la clé d’hôte du serveur via un canal déjà authentifié avant de
-l’enregistrer. Ne pas utiliser une nouvelle clé d’hôte découverte sans vérification.
+Les secrets du dépôt attendus sont `SSH_HOST`, `SSH_USER`, `SSH_KEY` et
+`SSH_KNOWN_HOSTS`. Épingler la clé d’hôte du serveur via un canal déjà
+authentifié. Le compte peut être le compte VPS existant `deploy`, ou un compte
+dédié `atrium-deploy` à commande forcée
+`/usr/local/sbin/atrium-deploy-ssh` avec l’option OpenSSH `restrict`.
 
-Installer une fois `compose.production.yaml` (mode 600, propriétaire root)
-dans `/srv/apps/atrium` (mode 700, root). Installer les deux scripts versionnés
-avec mode 755 et propriétaire root, sous les noms suivants :
+Installer une fois la configuration dans `/opt/atrium-managed` (mode 700,
+root), indépendamment du frontend provisoire. Préparer `compose.production.yaml`,
+`.env.production` et `atrium.nginx.conf` (config HTTPS du domaine, mode 600,
+root), puis l’empreinte utilisateur et le registre de clés selon les étapes
+ci-dessus. Aucun contenu du Mac n’est requis pour une base vide.
 
-- `deploy-ssh-entry.sh` → `/usr/local/sbin/atrium-deploy-ssh` ;
-- `deploy-from-github.sh` → `/usr/local/sbin/atrium-deploy`.
+Installer les deux scripts versionnés avec mode 755 et propriétaire root :
+- `deploy-ssh-entry.sh` vers `/usr/local/sbin/atrium-deploy-ssh` ;
+- `deploy-from-github.sh` vers `/usr/local/sbin/atrium-deploy`.
 
-Créer le compte dédié `atrium-deploy` sans accès direct au socket Docker, avec
-une clé SSH dédiée dans `authorized_keys` préfixée par
-`restrict,command="/usr/local/sbin/atrium-deploy-ssh"`. Vérifier le fichier
-sudoers via `visudo` avec pour seule délégation :
-`atrium-deploy ALL=(root) NOPASSWD: /usr/local/sbin/atrium-deploy ""`.
-La chaîne `""` signifie que la commande ne prend aucun argument. Le script
-SSH vérifie `SSH_ORIGINAL_COMMAND` avant sudo ; le script root vérifie le
-compte appelant, puis tire le digest exact, lance Compose et vérifie l’état.
-Conserver le dernier digest, la configuration Compose installée et une
-sauvegarde PostgreSQL testée avant les mises à niveau du schéma.
+Donner au seul compte utilisé la règle sudoers
+`deploy ALL=(root) NOPASSWD: /usr/local/sbin/atrium-deploy ""`
+(remplacer `deploy` par `atrium-deploy` si nécessaire). Valider avec
+`visudo`. La chaîne `""` signifie que la commande ne prend aucun argument.
+Le script tire le digest, lance Compose et ne bascule Nginx qu’après le
+contrôle local de l’application. Il préserve le précédent vhost pour rollback.
