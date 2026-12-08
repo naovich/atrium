@@ -54,12 +54,20 @@ les variables `ATRIUM_SSH_HOST` et `ATRIUM_SSH_USER`, ainsi que les secrets
 Atrium. Vérifier la clé d’hôte du serveur via un canal déjà authentifié avant de
 l’enregistrer. Ne pas utiliser une nouvelle clé d’hôte découverte sans vérification.
 
-Installer une fois `compose.production.yaml` et le script
-`deploy-from-github.sh` (par exemple `/usr/local/sbin/atrium-deploy`), détenus par
-root, non modifiables par le compte de déploiement. Autoriser la clé SSH dédiée
-uniquement avec une commande forcée qui exécute ce script et l’option OpenSSH
-`restrict` (pas de shell général, ni de redirection ou d’agent). Ne pas donner
-l’accès au socket Docker directement au compte SSH de déploiement. Le script
-se charge de tirer le digest exact, de lancer Compose et de vérifier l’état.
+Installer une fois `compose.production.yaml` (mode 600, propriétaire root)
+dans `/srv/apps/atrium` (mode 700, root). Installer les deux scripts versionnés
+avec mode 755 et propriétaire root, sous les noms suivants :
+
+- `deploy-ssh-entry.sh` → `/usr/local/sbin/atrium-deploy-ssh` ;
+- `deploy-from-github.sh` → `/usr/local/sbin/atrium-deploy`.
+
+Créer le compte dédié `atrium-deploy` sans accès direct au socket Docker, avec
+une clé SSH dédiée dans `authorized_keys` préfixée par
+`restrict,command="/usr/local/sbin/atrium-deploy-ssh"`. Vérifier le fichier
+sudoers via `visudo` avec pour seule délégation :
+`atrium-deploy ALL=(root) NOPASSWD: /usr/local/sbin/atrium-deploy ""`.
+La chaîne `""` signifie que la commande ne prend aucun argument. Le script
+SSH vérifie `SSH_ORIGINAL_COMMAND` avant sudo ; le script root vérifie le
+compte appelant, puis tire le digest exact, lance Compose et vérifie l’état.
 Conserver le dernier digest, la configuration Compose installée et une
 sauvegarde PostgreSQL testée avant les mises à niveau du schéma.
