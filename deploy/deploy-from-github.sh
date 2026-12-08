@@ -2,6 +2,7 @@
 # Install root-owned as /usr/local/sbin/atrium-deploy, called via narrowly scoped sudo.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin
+export LC_ALL=C
 umask 077
 
 [[ "$EUID" == 0 && "${SUDO_USER:-}" == atrium-deploy && "$#" == 0 ]] || exit 64
@@ -10,7 +11,7 @@ IFS= read -r registry_user || exit 64
 IFS= read -r registry_token || exit 64
 [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 64
 [[ "$registry_user" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(\[bot\])?$ ]] || exit 64
-[[ "$registry_token" =~ ^[A-Za-z0-9_]{20,300}$ ]] || exit 64
+[[ "$registry_token" =~ ^[[:graph:]]{20,512}$ ]] || exit 64
 exec 0</dev/null
 [[ ! -L /srv/apps/atrium && "$(stat -c '%a:%u' /srv/apps/atrium)" == 700:0 ]] || exit 64
 cd /srv/apps/atrium
