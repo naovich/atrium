@@ -1,60 +1,117 @@
 #!/usr/bin/env bash
-# Install root-owned as /usr/local/sbin/atrium-deploy, called via narrowly scoped sudo.
+# Executed over authenticated SSH by GitHub Actions. Never installed on the VPS.
 set -euo pipefail
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin
 export LC_ALL=C
 umask 077
 
-[[ "$EUID" == 0 && "${SUDO_USER:-}" == atrium-deploy && "$#" == 0 ]] || exit 64
-IFS= read -r digest || exit 64
-IFS= read -r registry_user || exit 64
+[[ "$#" == 4 && "$(id -un)" == deploy && "$EUID" != 0 ]] || exit 64
+sha=$1 digest=$2 run=$3 actor=$4
+[[ "$sha" =~ ^[0-9a-f]{40}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$run" =~ ^[0-9]+-[0-9]+$ ]] || exit 64
+[[ "$actor" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(\[bot\])?$ ]] || exit 64
 IFS= read -r registry_token || exit 64
-[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 64
-[[ "$registry_user" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(\[bot\])?$ ]] || exit 64
-[[ "$registry_token" =~ ^[[:graph:]]{20,512}$ ]] || exit 64
+[[ "${#registry_token}" -ge 20 && "${#registry_token}" -le 512 && "$registry_token" =~ ^[[:graph:]]+$ ]] || exit 64
 exec 0</dev/null
-[[ ! -L /opt/atrium-managed && "$(stat -c '%a:%u' /opt/atrium-managed)" == 700:0 ]] || exit 64
-cd /opt/atrium-managed
-[[ -f .env.production && ! -L .env.production && "$(stat -c '%a:%u' .env.production)" == 600:0 ]] || exit 64
-[[ -f compose.production.yaml && ! -L compose.production.yaml && "$(stat -c '%a:%u' compose.production.yaml)" == 600:0 ]] || exit 64
+cd -P -- /srv/apps/atrium
+[[ "$PWD" == /srv/apps/atrium && -O . && -w . ]] || exit 64
+
+candidate=".compose-$run.incoming.yaml"
+compose_file=compose.production.yaml
+[[ -f "$candidate" && ! -L "$candidate" && -O "$candidate" ]] || exit 64
+[[ -f "$compose_file" && ! -L "$compose_file" && -O "$compose_file" ]] || exit 64
+if [[ -f .env.production && ! -L .env.production ]]; then
+  env_file=.env.production
+elif [[ -f .env && ! -L .env ]]; then
+  env_file=.env
+else
+  echo 'Missing deploy-owned production environment file.' >&2; exit 64
+fi
+[[ "$(stat -c '%a:%u' -- "$env_file")" == "600:$EUID" ]] || exit 64
+[[ -f secrets/owner.sha256 && ! -L secrets/owner.sha256 && -d state && ! -L state ]] || exit 64
+[[ "$(stat -c '%u' -- state)" == 1000 ]] || exit 64
+
 exec 9>.deploy.lock
 flock -n 9
 docker_config="$(mktemp -d)"
 export DOCKER_CONFIG="$docker_config"
-backup=
-candidate=
+backup_tmp=''
+release_tmp=''
+old_compose=''
 cleanup() {
   rm -rf -- "$docker_config"
-  if [[ -n "$backup" ]]; then rm -f -- "$backup"; fi
-  if [[ -n "$candidate" ]]; then rm -f -- "$candidate"; fi
+  rm -f -- "$candidate"
+  [[ -z "$backup_tmp" ]] || rm -f -- "$backup_tmp"
+  [[ -z "$release_tmp" ]] || rm -f -- "$release_tmp"
+  [[ -z "$old_compose" ]] || rm -f -- "$old_compose"
 }
 trap cleanup EXIT
-printf '%s' "$registry_token" | docker login ghcr.io --username "$registry_user" --password-stdin >/dev/null
+trap 'exit 130' INT
+trap 'exit 143' TERM
+ref=ghcr.io/naovich/atrium
+export ATRIUM_IMAGE="$ref:$sha"
+compose(){ docker compose --project-directory /srv/apps/atrium --project-name atrium-production --env-file "$env_file" -f "$1" "${@:2}"; }
+compose "$candidate" config --quiet
+compose "$compose_file" config --quiet
+
+# Do not create another data volume if the operator has not formally migrated the stack.
+db_container="$(compose "$compose_file" ps --status running -q db)"
+app_container="$(compose "$compose_file" ps --status running -q app)"
+[[ -n "$db_container" && -n "$app_container" ]] || { echo 'Existing migrated stack required.' >&2; exit 65; }
+[[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$db_container")" == atrium-production_pgdata ]] ||
+  { echo 'Existing PostgreSQL volume not mounted; no deployment attempted.' >&2; exit 65; }
+[[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/atrium"}}{{.Source}}{{end}}{{end}}' "$app_container")" == /srv/apps/atrium/state ]] ||
+  { echo 'Existing app still uses another state directory; no deployment attempted.' >&2; exit 65; }
+previous="$(docker inspect --format '{{.Config.Image}}' "$app_container")"
+[[ "$previous" =~ ^ghcr\.io/naovich/atrium(:[0-9a-f]{40}|@sha256:[0-9a-f]{64})$ ]] || { echo 'Cannot identify a known previous image.' >&2; exit 65; }
+docker image inspect "$previous" >/dev/null
+
+# Keep backups away from web paths; do not print their contents or copy them back to CI.
+backup_dir="$HOME/backups/atrium"
+install -d -m 700 -- "$backup_dir"
+[[ ! -L "$backup_dir" && "$(stat -c '%a:%u' -- "$backup_dir")" == "700:$EUID" ]] || exit 64
+stamp="$(date -u +%Y%m%dT%H%M%SZ)-$run"
+backup_tmp="$(mktemp "$backup_dir/.atrium-$stamp.XXXXXX")"
+docker exec "$db_container" pg_dump -Fc -U atrium -d atrium > "$backup_tmp"
+[[ -s "$backup_tmp" ]]
+docker exec -i "$db_container" pg_restore --list < "$backup_tmp" >/dev/null
+backup="$backup_dir/atrium-$stamp.dump"
+mv -- "$backup_tmp" "$backup"
+backup_tmp=''
+echo "PostgreSQL backup validated: atrium-$stamp.dump"
+
+printf '%s' "$registry_token" | docker login ghcr.io --username "$actor" --password-stdin >/dev/null
 unset registry_token
-export ATRIUM_IMAGE="ghcr.io/naovich/atrium@$digest"
-compose() { docker compose --env-file .env.production -f compose.production.yaml "$@"; }
-proxy_dir=/root/docker/nginx/conf.d
-nginx_config=atrium.nginx.conf
-[[ -f "$nginx_config" && ! -L "$nginx_config" && "$(stat -c '%a:%u' "$nginx_config")" == 600:0 ]] || exit 64
-target="$proxy_dir/atrium.conf"
-[[ -f "$target" && ! -L "$target" ]] || exit 64
-compose config --quiet
-compose pull app
-compose up -d --no-build --wait --wait-timeout 160
-compose exec -T app node -e "Promise.all([fetch('http://127.0.0.1:3000/api/health'),fetch('http://127.0.0.1:3000/api/projects')]).then(([a,b])=>{if(a.status!==200||b.status!==401)process.exitCode=1;}).catch(()=>process.exitCode=1);"
-if ! cmp -s "$nginx_config" "$target"; then
-  backup="$(mktemp "$proxy_dir/.atrium-old.XXXXXX")"
-  candidate="$(mktemp "$proxy_dir/.atrium-new.XXXXXX")"
-  cp -p -- "$target" "$backup"
-  install -m 644 -- "$nginx_config" "$candidate"
-  mv -fT -- "$candidate" "$target"
-  if ! docker exec nginx nginx -t || ! docker exec nginx nginx -s reload; then
-    mv -fT -- "$backup" "$target"
-    docker exec nginx nginx -s reload || true
-    exit 1
+compose "$candidate" pull app db
+docker image inspect "$ATRIUM_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -Fxq "$ref@$digest"
+old_compose="$(mktemp .compose-previous.XXXXXX.yaml)"
+cp -- "$compose_file" "$old_compose"
+
+public_smoke(){
+  local base=https://atrium.omicroncreative.com code
+  curl --retry 4 --retry-all-errors --max-time 10 --fail --silent --show-error "$base/api/health" |
+    grep -Eq '^\{"status":"ok"\}$' || return 1
+  code="$(curl --max-time 10 --silent --show-error -o /dev/null -w '%{http_code}' "$base/api/projects")" || return 1
+  [[ "$code" == 401 ]]
+}
+if ! compose "$candidate" up -d --no-build --pull never --remove-orphans --wait --wait-timeout 160 || ! public_smoke; then
+  echo 'Deployment failed. Trying the previous application image once; the database is never restored automatically.' >&2
+  if ATRIUM_IMAGE="$previous" compose "$old_compose" up -d --no-deps --no-build --pull never --wait --wait-timeout 120 app && public_smoke; then
+    echo 'Previous app is responding. The deploy remains failed; review migrations before retrying.' >&2
+  else
+    echo 'Rollback not healthy. Ask the database administrator to assess the retained backup.' >&2
   fi
-  mv -fT -- "$backup" atrium.nginx.previous
-  backup=
-  candidate=
+  exit 1
 fi
-printf '%s\n' "$ATRIUM_IMAGE" > .last-deployed
+
+release_tmp="$(mktemp .atrium-release.XXXXXX)"
+printf 'ATRIUM_IMAGE=%s\nATRIUM_IMAGE_DIGEST=%s\n' "$ATRIUM_IMAGE" "$digest" > "$release_tmp"
+mv -- "$candidate" "$compose_file"
+mv -- "$release_tmp" .atrium-release.env
+release_tmp=''
+# Keep the latest five successful/attempted verified backups; retain all on failure.
+shopt -s nullglob
+backups=("$backup_dir"/atrium-????????T??????Z-*.dump)
+for ((i=0;i<${#backups[@]}-5;i++)); do
+  [[ -f "${backups[i]}" && ! -L "${backups[i]}" ]] || continue
+  rm -- "${backups[i]}"
+done
+echo "Atrium deployed: $ATRIUM_IMAGE"

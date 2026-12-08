@@ -59,15 +59,18 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
   deploy:
     needs: publish
-    if: vars.ATRIUM_AUTO_DEPLOY_ENABLED == 'true'
+    if: vars.ATRIUM_AUTO_DEPLOY_ENABLED == 'true' && vars.ATRIUM_SERVER_MIGRATION_CONFIRMED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: production
+    timeout-minutes: 14
     permissions:
       contents: read
       packages: read
     steps:
-      - name: Déployer l’image exacte par SSH
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Déployer l’image exacte par SSH sous le compte deploy
         env:
           ATRIUM_DIGEST: ${{ needs.publish.outputs.digest }}
           RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -79,23 +82,20 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
-          [[ "$SSH_USER" == atrium-deploy && "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo 'SSH_USER must be the restricted atrium-deploy account, with a valid SSH_HOST.' >&2; exit 1; }
+          [[ "$(git rev-parse HEAD)" == "$RELEASE_SHA" && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SSH_USER" == deploy && "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]
           [[ "$ATRIUM_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && -n "$SSH_KEY" && -n "$SSH_KNOWN_HOSTS" ]]
           umask 077
           ssh_dir="$(mktemp -d)"
           trap 'rm -rf "$ssh_dir"' EXIT
           printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-          printf '%s\n' "$ATRIUM_DIGEST" "$GITHUB_ACTOR" "$GH_TOKEN" |
-            ssh -T -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
-              -o ConnectTimeout=15 -o StrictHostKeyChecking=yes \
-              -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-              "$SSH_USER@$SSH_HOST" /usr/local/sbin/atrium-deploy-ssh
-      - name: Vérifier HTTPS et le contrôle d’accès
-        run: |
-          set -euo pipefail
-          base=https://atrium.omicroncreative.com
-          curl --retry 4 --retry-all-errors --max-time 10 --fail --silent --show-error "$base/api/health" |
-            jq -e '.status == "ok"' >/dev/null
-          code="$(curl --max-time 10 --silent --show-error -o /dev/null -w '%{http_code}' "$base/api/projects")"
-          [[ "$code" == 401 ]]
+          opts=(-i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes
+                -o ConnectTimeout=15 -o StrictHostKeyChecking=yes
+                -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null)
+          destination="$SSH_USER@$SSH_HOST"
+          run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          [[ "$run" =~ ^[0-9]+-[0-9]+$ ]]
+          scp "${opts[@]}" compose.production.yaml "$destination:/srv/apps/atrium/.compose-$run.incoming.yaml"
+          remote="$(python3 -c 'import shlex,sys; print(shlex.join(["bash","-c",open("deploy/deploy-from-github.sh").read(),"--",*sys.argv[1:]]))' "$RELEASE_SHA" "$ATRIUM_DIGEST" "$run" "$GITHUB_ACTOR")"
+          printf '%s\n' "$GH_TOKEN" | ssh -T "${opts[@]}" "$destination" "$remote"

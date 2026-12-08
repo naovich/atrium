@@ -26,7 +26,7 @@ export function AgentKeys({api,projects}:{api:Api;projects:Project[]}){
       <form className="stack" onSubmit={create}>
         <label className="field">Nom de l’assistant<input name="name" required maxLength={160} /></label>
         <label className="field">Droits<select name="role"><option value="reader">Lecture</option><option value="editor">Modification</option></select></label>
-        <fieldset><legend>Projets autorisés</legend>{projects.map(p=><label key={p.id} style={{display:'block'}}><input type="checkbox" name="project" value={p.id}/> {p.name}</label>)}</fieldset>
+        <fieldset><legend>Projets autorisés</legend>{projects.map(p=><label key={p.id} className="agent-project-option"><input type="checkbox" name="project" value={p.id}/> {p.name}</label>)}</fieldset>
         <button className="primary" disabled={busy||!projects.length}>Créer une clé IA</button>
       </form>
       {secret&&<div role="status"><p>Copie la clé maintenant dans le coffre de ton assistant : elle ne sera plus affichée.</p><input aria-label="Nouvelle clé IA" value={secret} readOnly size={45}/>{' '}

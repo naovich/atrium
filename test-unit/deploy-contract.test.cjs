@@ -1,0 +1,92 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs');
+const { join } = require('node:path');
+const { tmpdir } = require('node:os');
+const { spawnSync } = require('node:child_process');
+
+const sha = '1'.repeat(40);
+const digest = 'sha256:' + '2'.repeat(64);
+const next = 'ghcr.io/naovich/atrium:' + sha;
+const prior = 'ghcr.io/naovich/atrium:' + '3'.repeat(40);
+
+function fixture(t, scenario) {
+  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'atrium-deploy-test-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  fs.mkdirSync(bin);
+  for (const n of ['secrets','state']) fs.mkdirSync(join(dir,n),{mode:0o700});
+  fs.writeFileSync(join(dir,'secrets/owner.sha256'), 'dummy');
+  fs.writeFileSync(join(dir,'.env.production'), 'POSTGRES_PASSWORD=fake\n', {mode:0o600});
+  fs.writeFileSync(join(dir,'compose.production.yaml'), 'old config');
+  fs.writeFileSync(join(dir,'.compose-1-1.incoming.yaml'), 'new config');
+  const put = (name,body)=>fs.writeFileSync(join(bin,name), '#!/usr/bin/env bash\nset -euo pipefail\n'+body+'\n',{mode:0o755});
+  put('id','if [[ "$*" == -un ]]; then echo deploy; else exit 1; fi');
+  put('stat','if [[ "$*" == *state ]]; then echo 1000; elif [[ "$*" == *.env.production ]]; then printf "600:%s\\n" "$EUID"; else printf "700:%s\\n" "$EUID"; fi');
+  put('flock',':');
+  put('docker',`
+    printf '%s|%s\\n' "${'$'}{ATRIUM_IMAGE:-}" "$*" >> "$TRACE"
+    if [[ "$*" == *'ps --status running -q db' ]]; then echo db-id; exit; fi
+    if [[ "$*" == *'ps --status running -q app' ]]; then echo app-id; exit; fi
+    if [[ "$*" == *'inspect --format'*'/var/lib/postgresql/data'* ]]; then
+      if [[ "$SCENARIO" == wrong-volume ]]; then echo unexpected; else echo atrium-production_pgdata; fi
+      exit
+    fi
+    if [[ "$*" == *'.Config.Image'* ]]; then echo "$PRIOR"; exit; fi
+    if [[ "$*" == *'.Destination "/var/lib/atrium"'* ]]; then echo "$PWD/state"; exit; fi
+    if [[ "$*" == *'pg_dump '* ]]; then
+      [[ "$SCENARIO" != bad-backup ]] || exit 3
+      echo archive; exit
+    fi
+    if [[ "$*" == *'pg_restore --list' ]]; then cat >/dev/null; exit; fi
+    if [[ "$1" == login ]]; then cat >/dev/null; exit; fi
+    if [[ "$*" == *'RepoDigests'* ]]; then echo "ghcr.io/naovich/atrium@$DIGEST"; exit; fi
+    if [[ "$*" == *'up -d '* && "$*" != *'--no-deps'* && "$SCENARIO" == rollback ]]; then exit 3; fi
+    exit 0
+  `);
+  put('curl', 'if [[ "$*" == *api/health* ]]; then echo \'{"status":"ok"}\'; else printf 401; fi');
+  const script=fs.readFileSync('deploy/deploy-from-github.sh','utf8').replaceAll('/srv/apps/atrium',dir);
+  const trace=join(dir,'trace');
+  const outcome=spawnSync('bash',['-c',script,'--',sha,digest,'1-1','atrium-ci'],{
+    input:'fictional-ci-token-for-a-test\n',
+    cwd:dir, encoding:'utf8',
+    env:{...process.env,PATH:bin+':'+process.env.PATH,HOME:dir,TRACE:trace,SCENARIO:scenario,DIGEST:digest,PRIOR:prior}
+  });
+  const calls=fs.existsSync(trace)?fs.readFileSync(trace,'utf8'):'';
+  return {dir,outcome,calls};
+}
+
+test('the deploy workflow is gated on an explicit migration confirmation and uses pinned SSH',()=>{
+  const workflow=fs.readFileSync('.github/workflows/deploy.yml','utf8');
+  assert.match(workflow,/ATRIUM_SERVER_MIGRATION_CONFIRMED == 'true'/);
+  assert.match(workflow,/SSH_USER" == deploy/);
+  assert.match(workflow,/StrictHostKeyChecking=yes/);
+  assert.doesNotMatch(workflow,/StrictHostKeyChecking=no|sudo|nginx -s reload/);
+});
+
+test('release backs up PostgreSQL before restarting the app and persists the validated version',t=>{
+  const {dir,outcome,calls}=fixture(t,'healthy');
+  assert.equal(outcome.status,0,outcome.stderr);
+  assert.ok(calls.indexOf('pg_dump')<calls.indexOf('up -d'));
+  assert.ok(calls.indexOf('pg_restore --list')<calls.indexOf('up -d'));
+  assert.match(fs.readFileSync(join(dir,'.atrium-release.env'),'utf8'),new RegExp(sha));
+  assert.equal(fs.readFileSync(join(dir,'compose.production.yaml'),'utf8'),'new config');
+  assert.equal(fs.readFileSync(join(dir,'.env.production'),'utf8'),'POSTGRES_PASSWORD=fake\n');
+});
+test('migration and backup checks prevent any rollout against the wrong volume or missing backup',t=>{
+  for(const scenario of ['wrong-volume','bad-backup']){
+    const {dir,outcome,calls}=fixture(t,scenario);
+    assert.notEqual(outcome.status,0);
+    assert.doesNotMatch(calls,/up -d/);
+    assert.equal(fs.readFileSync(join(dir,'compose.production.yaml'),'utf8'),'old config');
+  }
+});
+test('a failed rollout attempts one app-only rollback and never restores the database',t=>{
+  const {dir,outcome,calls}=fixture(t,'rollback');
+  assert.notEqual(outcome.status,0);
+  assert.match(calls,new RegExp(prior.replaceAll('.','\\.')+'\\|.*--no-deps.* app$','m'));
+  assert.equal((calls.match(/pg_restore/g)||[]).length,1);
+  assert.match(calls,/pg_restore --list/);
+  assert.equal(fs.readFileSync(join(dir,'compose.production.yaml'),'utf8'),'old config');
+  assert.equal(fs.existsSync(join(dir,'.atrium-release.env')),false);
+});

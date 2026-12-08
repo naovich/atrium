@@ -144,3 +144,5 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
 .report-details dd { margin:0 0 .5rem; }
 .report-details li { overflow-wrap:anywhere; }
 .report-details ul { list-style:disc; padding-inline-start:1.5rem; }
+
+.agent-project-option { display: block; }

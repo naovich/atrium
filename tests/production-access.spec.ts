@@ -42,7 +42,15 @@ test('HTTPS owner session and live scoped assistant key lifecycle',async({browse
     expect((await stranger.request.get('/api/projects')).status()).toBe(401);
     expect((await stranger.request.get('/api/projects',{headers:{authorization:'Bearer '+bootstrap}})).status()).toBe(401);
     expect((await stranger.request.get('/api/agent-keys')).status()).toBe(401);
-    const page=await ctx.newPage();await page.goto(origin);
+    const page=await ctx.newPage();
+    const violations:string[]=[];
+    page.on('console',message=>{if(/content security policy|violates the following/i.test(message.text()))violations.push(message.text());});
+    const response=await page.goto(origin);
+    const security=response?.headers()??{};
+    expect(security['x-powered-by']).toBeUndefined();
+    expect(security['content-security-policy']).toContain("frame-ancestors 'none'");
+    expect(security['content-security-policy']).toContain("form-action 'self'");
+    expect(security['content-security-policy']).not.toMatch(/github|unsafe-inline|unsafe-eval/);
     await page.getByLabel('Clé d’accès',{exact:true}).fill(bootstrap);
     await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
     await expect(page.getByRole('heading',{name:'Portefeuille de projets'})).toBeVisible();
@@ -94,6 +102,7 @@ test('HTTPS owner session and live scoped assistant key lifecycle',async({browse
     await page.getByRole('button',{name:'Verrouiller'}).click();
     await expect(page.getByRole('button',{name:'Ouvrir Atrium'})).toBeVisible();
     expect((await ctx.request.get('/api/projects',{headers:{'X-Atrium-Local':'1',Cookie:cookie!.name+'='+cookie!.value}})).status()).toBe(401);
+    expect(violations).toEqual([]);
   }finally{
     await ctx.close();await stranger.close();
     tls.closeAllConnections();tls.close();child.kill();await exited;

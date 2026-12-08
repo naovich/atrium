@@ -3,6 +3,7 @@ import 'dotenv/config';
 import { Controller, Get, Module, Req } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { localOrigin } from './local';
 import { resolve } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { draftRoute, projectRoute } from '../shared/navigation';
@@ -27,6 +28,17 @@ class AtriumModule {}
 async function start() {
   const app = await NestFactory.create<NestExpressApplication>(AtriumModule, { rawBody:true });
   app.enableShutdownHooks();
+  app.getHttpAdapter().getInstance().disable('x-powered-by');
+  const acceptsGitHubForm = localOrigin() !== null;
+  const contentSecurityPolicy = [
+    "default-src 'self'", "script-src 'self'", "style-src 'self'",
+    "connect-src 'self'", "object-src 'none'", "frame-ancestors 'none'",
+    "base-uri 'self'", "form-action 'self'" + (acceptsGitHubForm ? ' https://github.com' : ''),
+  ].join('; ');
+  app.use((_request:unknown, reply:{setHeader(name:string,value:string):void}, next:()=>void)=>{
+    reply.setHeader('Content-Security-Policy',contentSecurityPolicy);
+    next();
+  });
   app.setGlobalPrefix('api');
   // Allow long Unicode dictation on draft routes without raising the shared request limit.
   const draftRequest=(req:{url?:string})=>/^\/api\/drafts(?:\/|\?|$)/iu.test(req.url??'');

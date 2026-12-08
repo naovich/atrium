@@ -4,6 +4,11 @@ services:
     image: ${ATRIUM_IMAGE:?Use a validated Atrium image}
     restart: unless-stopped
     init: true
+    mem_limit: 512m
+    pids_limit: 200
+    logging: &atrium-logs
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     read_only: true
@@ -32,7 +37,11 @@ services:
       timeout: 4s
       retries: 12
   db:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine3.24
+    mem_limit: 512m
+    pids_limit: 200
+    security_opt: [no-new-privileges:true]
+    logging: *atrium-logs
     restart: unless-stopped
     environment:
       POSTGRES_DB: atrium

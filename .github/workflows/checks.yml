@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 12
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:17.12-alpine3.24
         env:
           POSTGRES_USER: atrium_test
           POSTGRES_PASSWORD: atrium-ci-only
