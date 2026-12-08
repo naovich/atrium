@@ -1,0 +1,53 @@
+name: atrium-production
+services:
+  app:
+    image: ${ATRIUM_IMAGE:?Use a validated Atrium image}
+    restart: unless-stopped
+    init: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      DATABASE_URL: postgres://atrium:${POSTGRES_PASSWORD:?Set a random hex PostgreSQL password}@db:5432/atrium
+      ATRIUM_MIGRATE_ON_START: "true"
+      ATRIUM_PUBLIC_ORIGIN: ${ATRIUM_PUBLIC_ORIGIN:?Set the exact HTTPS origin}
+      ATRIUM_OWNER_NAME: ${ATRIUM_OWNER_NAME:-Propriétaire}
+      ATRIUM_OWNER_SHA256_FILE: /run/atrium/owner.sha256
+      ATRIUM_MANAGED_AGENT_KEYS_FILE: /var/lib/atrium/agent-keys.json
+    volumes:
+      - ./secrets/owner.sha256:/run/atrium/owner.sha256:ro
+      - ./state:/var/lib/atrium
+    networks:
+      default: {}
+      nginx_default:
+        aliases: [atrium-app]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: atrium
+      POSTGRES_USER: atrium
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a random hex PostgreSQL password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atrium -d atrium"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+networks:
+  default:
+    internal: true
+  nginx_default:
+    external: true
+volumes:
+  pgdata:

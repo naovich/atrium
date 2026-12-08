@@ -1,4 +1,5 @@
 import { BadRequestException, Body, CanActivate, ConflictException, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Query, Req, SetMetadata, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { managedAgentKeys } from './agent-keys';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -9,6 +10,7 @@ import { makeProjectReport } from './project-report';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
 import { localBrowser, localOrigin, type LocalHeaders } from './local';
+import { browserOwner, productionOrigin, productionOwnerDigest } from './production-session';
 import { checkRevision, revisionInput, withRevision } from './revisions';
 
 const uuid = z.uuid().transform(value=>value.toLowerCase());
@@ -65,20 +67,23 @@ function changesOf(before:Partial<typeof tasks.$inferSelect>,after:typeof tasks.
 @Injectable()
 export class AccessGuard implements CanActivate {
   private readonly key = Buffer.from(process.env.ATRIUM_ACCESS_KEY ?? '');
+  private readonly production = !!productionOrigin();
+  private readonly ownerDigest = this.production?productionOwnerDigest():null;
   private readonly agents = credentials.parse(JSON.parse(process.env.ATRIUM_AGENT_CREDENTIALS ?? '[]'));
   private readonly humans = credentials.parse(JSON.parse(process.env.ATRIUM_HUMAN_CREDENTIALS ?? '[]'));
   constructor() {
     // At least one real login path must be available unless the loopback pilot is enabled.
-    if (!localOrigin() && this.key.length < 24 && !this.humans.length)
+    if (!this.production && !localOrigin() && this.key.length < 24 && !this.humans.length)
       throw new Error('Configure an owner key or named human credentials.');
-    const digests=[...this.agents,...this.humans].map(credential=>credential.sha256);
+    const digests=[...this.agents,...this.humans,...(this.production?managedAgentKeys():[])].map(credential=>credential.sha256);
+    if(this.ownerDigest)digests.push(this.ownerDigest);
     if(this.key.length>=24)digests.push(createHash('sha256').update(this.key).digest('hex'));
     if(new Set(digests).size!==digests.length)throw new Error('Duplicate credential across Atrium accounts.');
     if(new Set(this.humans.map(h=>h.name.toLowerCase())).size!==this.humans.length)
       throw new Error('Human account names must be unique.');
   }
   usesCredentialDigest(digest:string){
-    return [...this.agents,...this.humans].some(item=>item.sha256===digest)||
+    return this.ownerDigest===digest||[...this.agents,...this.humans,...(this.production?managedAgentKeys():[])].some(item=>item.sha256===digest)||
       (this.key.length>=24&&createHash('sha256').update(this.key).digest('hex')===digest);
   }
   canActivate(ctx:ExecutionContext) {
@@ -86,19 +91,23 @@ export class AccessGuard implements CanActivate {
     http.getResponse<{setHeader(name:string,value:string):void}>().setHeader('Cache-Control','no-store');
     const req = http.getRequest<AtriumRequest>();
     const header = req.headers.authorization;
-    if(!header&&localBrowser(req.headers)){
+    if(!header&&this.production&&browserOwner(req.headers,!['GET','HEAD'].includes(req.method))){
+      req.actor={kind:'owner',source:'owner_key',name:(process.env.ATRIUM_OWNER_NAME?.trim()||'Propriétaire').slice(0,160)};
+      return true;
+    }
+    if(!header&&!this.production&&localBrowser(req.headers)){
       req.actor={kind:'owner',source:'local',name:(process.env.ATRIUM_LOCAL_OWNER_NAME?.trim()||'Utilisateur local').slice(0,160)};
       return true;
     }
     const token = Buffer.from(typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : '');
-    if (this.key.length>=24 && token.length===this.key.length && timingSafeEqual(token,this.key)) {
+    if (!this.production && this.key.length>=24 && token.length===this.key.length && timingSafeEqual(token,this.key)) {
       req.actor={kind:'owner',source:'owner_key',name:'Clé propriétaire'};
       return true;
     }
     const digest=createHash('sha256').update(token).digest();
     const match=(principal:{sha256:string})=>timingSafeEqual(digest,Buffer.from(principal.sha256,'hex'));
     const human=token.length>=32 ? this.humans.find(match) : undefined;
-    const user=human ?? (token.length>=32 ? this.agents.find(match) : undefined);
+    const user=human ?? (token.length>=32 ? this.agents.find(match)??(this.production?managedAgentKeys().find(match):undefined) : undefined);
     if(!user) throw new UnauthorizedException('Clé d’accès invalide.');
     const projectId=req.params.projectId;
     if(projectId&&!user.projectIds.includes(projectId)) throw new NotFoundException('Projet introuvable.');

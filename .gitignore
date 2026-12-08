@@ -5,3 +5,8 @@ dist/
 playwright-report/
 test-results/
 
+
+/deploy/secrets/
+/deploy/state/
+/secrets/
+/state/

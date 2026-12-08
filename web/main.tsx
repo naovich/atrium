@@ -1,3 +1,4 @@
+import { AgentKeys } from './agent-keys';
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { priorities, stages, stageLabels, type Access, type AlertFeed, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
@@ -209,7 +210,8 @@ function App(){
   const [dropTarget,setDropTarget]=useState<Stage|null>(null),[movingTask,setMovingTask]=useState<string|null>(null);
   const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
   const {view,projectId}=route;
-  const ready=local||!!key;
+  const [production,setProduction]=useState(false),[signedIn,setSignedIn]=useState(false);
+  const ready=local||signedIn||!!key;
   const draftPage=route.view==='portfolio'&&route.draftId!==undefined;
   const draftDirty=useRef(false);
   const draftHistory=useRef({href:location.pathname+location.search+location.hash,position:Number.isSafeInteger(history.state?.atriumPosition)?Number(history.state.atriumPosition):0,restoring:false});
@@ -227,6 +229,7 @@ function App(){
   async function api<T>(path:string,method='GET',body?:unknown,credential=key,signal?:AbortSignal):Promise<T>{
     const res=await fetch('/api'+path,{signal,method,headers:{'X-Atrium-Local':'1',...(credential?{Authorization:'Bearer '+credential}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
     const data=await res.json().catch(()=>null);
+    if(res.status===401&&signedIn){setSignedIn(false);setAccess(null);setProjects([]);setWorkspace(null);}
     if(!res.ok) throw new ApiError(Array.isArray(data?.message)?data.message.join(' · '):(data?.message??'Service Atrium indisponible.'),res.status);
     return data as T;
   }
@@ -238,11 +241,13 @@ function App(){
     async function init(){
       let isLocal=false;
       try{
-        const session=await api<{local:boolean}>('/session');
+        const session=await api<{local:boolean;production:boolean;authenticated:boolean}>('/session');
+        setProduction(session.production);
         isLocal=session.local;
-        if(!isLocal)return;
+        if(!isLocal&&!session.authenticated)return;
         const [actor,projects]=await Promise.all([api<Access>('/projects/access'),api<PortfolioProject[]>('/projects')]);
-        setAccess(actor);setLocal(true);setProjects(projects);
+        setAccess(actor);setLocal(isLocal);setSignedIn(session.authenticated);setProjects(projects);
+        if(!isLocal)return;
         await refreshConnection();
         const marker=new URLSearchParams(location.search).get('github');
         if(marker==='error')setConnectionError('GitHub n’a pas pu enregistrer l’application. Réessaie depuis Atrium.');
@@ -282,8 +287,10 @@ function App(){
     e.preventDefault(); const value=str(new FormData(e.currentTarget),'key');
     setLoading(true);setError('');
     try{
-      const [actor,projects]=await Promise.all([api<Access>('/projects/access','GET',undefined,value),api<PortfolioProject[]>('/projects','GET',undefined,value)]);
-      setAccess(actor);setProjects(projects);setKey(value);
+      if(production)await api('/session/login','POST',{key:value},'');
+      const credential=production?'':value;
+      const [actor,projects]=await Promise.all([api<Access>('/projects/access','GET',undefined,credential),api<PortfolioProject[]>('/projects','GET',undefined,credential)]);
+      setAccess(actor);setProjects(projects);if(production)setSignedIn(true);else setKey(value);
     }catch(e){setError((e as Error).message);}finally{setLoading(false);}
   }
   function updateRoute(pathname:string){
@@ -597,11 +604,11 @@ function App(){
         })}
         {ready&&owner&&<a href={draftPath()} onClick={follow} aria-current={draftPage?'page':undefined}><span aria-hidden="true">✎</span>Brouillons</a>}
       </nav>
-      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{access?.kind==='human'&&<span>{access.name}{access.role==='reader'?' · Lecture seule':''}</span>}{key&&<button className="text-button" onClick={()=>{if(!confirmDraftLeave())return;draftDirty.current=false;setKey('');setAccess(null);setEditor(null);setProjects([]);setWorkspace(null);setReport(null);setPortfolioReport(null);setGit(null);}}>Verrouiller</button>}</div>
+      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{access?.kind==='human'&&<span>{access.name}{access.role==='reader'?' · Lecture seule':''}</span>}{(key||signedIn)&&<button className="text-button" onClick={async()=>{if(!confirmDraftLeave())return;if(signedIn){try{await api('/session/logout','POST');}catch(e){setError((e as Error).message);return;}}draftDirty.current=false;setSignedIn(false);setKey('');setAccess(null);setEditor(null);setProjects([]);setWorkspace(null);setReport(null);setPortfolioReport(null);setGit(null);}}>Verrouiller</button>}</div>
     </aside>
     <main className="main" id="atrium-main" ref={mainRef} tabIndex={-1} aria-busy={booting||loading}>
-      {booting?<p role="status">Chargement…</p>:!key&&!local?<section className="panel login">
-        <p className="eyebrow">ESPACE PRIVÉ</p><h1>Tous tes projets au même endroit.</h1><p>Saisis la clé d’accès de ton compte ou celle de l’instance Atrium.</p>
+      {booting?<p role="status">Chargement…</p>:!ready?<section className="panel login">
+        <p className="eyebrow">ESPACE PRIVÉ</p><h1>Tous tes projets au même endroit.</h1><p>{production?'Saisis ta clé propriétaire pour ouvrir une session sécurisée.':'Saisis la clé d’accès de ton compte ou celle de l’instance Atrium.'}</p>
         <form onSubmit={login}><Field name="key" label="Clé d’accès" kind="password" required/><button className="primary" disabled={loading}>{loading?'Connexion…':'Ouvrir Atrium'}</button></form>
         {error&&<p role="alert" className="notice failure">{error}</p>}
       </section>:draftPage?(owner?<DraftsView activeId={route.view==='portfolio'?route.draftId??null:null} api={api} follow={follow}
@@ -612,6 +619,7 @@ function App(){
         {view==='portfolio'?(owner&&<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>):view==='project'?(writable&&<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>):view==='backlog'?(writable&&<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>):view==='board'?(writable&&<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>):view==='memory'?(writable&&<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>):null}</header>
         {error&&<p className="notice failure" role="alert">{error}</p>}{loading&&<p role="status">Chargement…</p>}
         {view==='portfolio'&&<>
+          {production&&owner&&<AgentKeys api={api} projects={projects}/>}
           {githubConnection()}
           <button type="button" className="soft" onClick={()=>void refreshReport()}>Compte rendu du portefeuille</button>
           {portfolioReport&&<PortfolioReport reports={portfolioReport} follow={follow}/>}

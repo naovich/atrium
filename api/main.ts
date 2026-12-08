@@ -11,7 +11,8 @@ import { Storage } from './storage';
 import { GitHub, GitHubController, WebhookController } from './github';
 import { Alerts } from './alerts';
 import { GitHubApp, GitHubAppController } from './github-app';
-import { localBrowser, type LocalHeaders } from './local';
+import { AgentKeysController } from './agent-keys';
+import { SessionController } from './production-session';
 import { ReportScheduleController, TargetedWatchController } from './targeted-watch.controller';
 import { TargetedWatch } from './targeted-watch';
 import { DraftAccessGuard, DraftsController } from './drafts';
@@ -20,11 +21,7 @@ import { AlertsController } from './alerts.controller';
 @Controller('health')
 class HealthController { @Get() ready(){return {status:'ok'};} }
 
-@Controller('session')
-class SessionController {
-  @Get() mode(@Req() req:{headers:LocalHeaders}){return {local:localBrowser(req.headers)};}
-}
-@Module({ controllers:[DraftsController,HealthController,SessionController,AtriumController,GitHubController,GitHubAppController,WebhookController,AlertsController,TargetedWatchController,ReportScheduleController], providers:[Storage,AccessGuard,DraftAccessGuard,GitHub,GitHubApp,Alerts,TargetedWatch] })
+@Module({ controllers:[AgentKeysController,DraftsController,HealthController,SessionController,AtriumController,GitHubController,GitHubAppController,WebhookController,AlertsController,TargetedWatchController,ReportScheduleController], providers:[Storage,AccessGuard,DraftAccessGuard,GitHub,GitHubApp,Alerts,TargetedWatch] })
 class AtriumModule {}
 
 async function start() {
