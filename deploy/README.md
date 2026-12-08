@@ -48,25 +48,28 @@ La publication GHCR est automatique. Le job qui contacte le VPS reste désactiv�
 si la variable du dépôt `ATRIUM_AUTO_DEPLOY_ENABLED` ne vaut pas `true`. Ne
 l’activer qu’une fois le DNS, le TLS, la configuration et la restauration initiale prêts.
 
-Les secrets du dépôt attendus sont `SSH_HOST`, `SSH_USER`, `SSH_KEY` et
-`SSH_KNOWN_HOSTS`. Épingler la clé d’hôte du serveur via un canal déjà
-authentifié. Le compte peut être le compte VPS existant `deploy`, ou un compte
-dédié `atrium-deploy` à commande forcée
-`/usr/local/sbin/atrium-deploy-ssh` avec l’option OpenSSH `restrict`.
+Configurer les secrets `SSH_HOST`, `SSH_USER`, `SSH_KEY` et
+`SSH_KNOWN_HOSTS` dans l’environnement GitHub **production**, limité à `main`.
+Les secrets du même nom présents au niveau du dépôt restent inchangés.
+Épingler la clé d’hôte du serveur via un canal déjà authentifié et utiliser
+exclusivement le compte dédié `atrium-deploy` sans groupe Docker, avec clé à
+commande forcée `/usr/local/sbin/atrium-deploy-ssh` et option OpenSSH `restrict`.
 
 Installer une fois la configuration dans `/opt/atrium-managed` (mode 700,
 root), indépendamment du frontend provisoire. Préparer `compose.production.yaml`,
 `.env.production` et `atrium.nginx.conf` (config HTTPS du domaine, mode 600,
 root), puis l’empreinte utilisateur et le registre de clés selon les étapes
-ci-dessus. Aucun contenu du Mac n’est requis pour une base vide.
+ci-dessus. Aucun contenu du Mac n’est requis pour une base vide. Le frontend
+provisoire doit déjà être servi par un fichier régulier
+`/root/docker/nginx/conf.d/atrium.conf` : c’est lui que le workflow remplace
+après avoir vérifié l’application. Conserver le certificat et la route ACME.
 
 Installer les deux scripts versionnés avec mode 755 et propriétaire root :
 - `deploy-ssh-entry.sh` vers `/usr/local/sbin/atrium-deploy-ssh` ;
 - `deploy-from-github.sh` vers `/usr/local/sbin/atrium-deploy`.
 
-Donner au seul compte utilisé la règle sudoers
-`deploy ALL=(root) NOPASSWD: /usr/local/sbin/atrium-deploy ""`
-(remplacer `deploy` par `atrium-deploy` si nécessaire). Valider avec
-`visudo`. La chaîne `""` signifie que la commande ne prend aucun argument.
-Le script tire le digest, lance Compose et ne bascule Nginx qu’après le
-contrôle local de l’application. Il préserve le précédent vhost pour rollback.
+Donner au seul compte dédié la règle sudoers
+`atrium-deploy ALL=(root) NOPASSWD: /usr/local/sbin/atrium-deploy ""`.
+Valider avec `visudo`. La chaîne `""` signifie que la commande ne prend aucun
+argument. Le script tire le digest, lance Compose et ne bascule Nginx qu’après
+le contrôle local de l’application. Il préserve le précédent vhost pour rollback.

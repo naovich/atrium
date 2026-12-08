@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
-          [[ ( "$SSH_USER" == deploy || "$SSH_USER" == atrium-deploy ) && "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo 'SSH_USER must be deploy or atrium-deploy, with a valid SSH_HOST.' >&2; exit 1; }
+          [[ "$SSH_USER" == atrium-deploy && "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo 'SSH_USER must be the restricted atrium-deploy account, with a valid SSH_HOST.' >&2; exit 1; }
           [[ "$ATRIUM_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && -n "$SSH_KEY" && -n "$SSH_KNOWN_HOSTS" ]]
           umask 077
           ssh_dir="$(mktemp -d)"
