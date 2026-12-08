@@ -1,0 +1,100 @@
+name: Déployer Atrium
+on:
+  workflow_run:
+    workflows: ["Vérifications Atrium"]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: atrium-production
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - name: Vérifier que le commit validé est toujours la tête de main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Publier l’image Linux du commit dans GHCR
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$RELEASE_SHA" ]]
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          metadata="$(mktemp)"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -f "$metadata"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --push --tag "$image:$RELEASE_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$RELEASE_SHA" --metadata-file "$metadata" .
+          digest="$(jq -er '."containerimage.digest"' "$metadata")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+  deploy:
+    needs: publish
+    if: vars.ATRIUM_AUTO_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Déployer l’image exacte par SSH
+        env:
+          ATRIUM_DIGEST: ${{ needs.publish.outputs.digest }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+          SSH_USER: ${{ vars.ATRIUM_SSH_USER }}
+          SSH_HOST: ${{ vars.ATRIUM_SSH_HOST }}
+          SSH_KNOWN_HOSTS: ${{ secrets.ATRIUM_SSH_KNOWN_HOSTS }}
+          SSH_KEY: ${{ secrets.ATRIUM_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$RELEASE_SHA" ]]
+          [[ "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]
+          [[ "$ATRIUM_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && -n "$SSH_KEY" && -n "$SSH_KNOWN_HOSTS" ]]
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          printf '%s\n' "$ATRIUM_DIGEST" "$GITHUB_ACTOR" "$GH_TOKEN" |
+            ssh -T -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o ConnectTimeout=15 -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+              "$SSH_USER@$SSH_HOST" deploy-atrium
+      - name: Vérifier HTTPS et le contrôle d’accès
+        run: |
+          set -euo pipefail
+          base=https://atrium.omicroncreative.com
+          curl --retry 4 --retry-all-errors --max-time 10 --fail --silent --show-error "$base/api/health" |
+            jq -e '.status == "ok"' >/dev/null
+          code="$(curl --max-time 10 --silent --show-error -o /dev/null -w '%{http_code}' "$base/api/projects")"
+          [[ "$code" == 401 ]]

@@ -39,3 +39,27 @@ et ne peuvent ni gérer d’autres clés, ni lire les brouillons du propriétair
 Les modifications de tickets conservent le nom et le type IA dans l’historique.
 En cas de perte, révoquer et créer une nouvelle clé ; le secret n’est pas récupérable.
 Sauvegarder et chiffrer le registre et PostgreSQL séparément.
+
+## Déploiements suivants depuis GitHub Actions
+Un push sur `main` lance les vérifications, puis **Déployer Atrium** démarre si la CI du commit réussit.
+Le workflow publie l’image par SHA dans GHCR et transmet son **digest** au VPS.
+Il ne reçoit ni les données, ni la configuration d’Atrium, ni sa clé propriétaire.
+La publication GHCR est automatique. Le job qui contacte le VPS reste désactivé
+si la variable du dépôt `ATRIUM_AUTO_DEPLOY_ENABLED` ne vaut pas `true`. Ne
+l’activer qu’une fois le DNS, le TLS, la configuration et la restauration initiale prêts.
+
+Préparer l’environnement GitHub Actions `production` limité à `main`. Y créer
+les variables `ATRIUM_SSH_HOST` et `ATRIUM_SSH_USER`, ainsi que les secrets
+`ATRIUM_SSH_KEY` et `ATRIUM_SSH_KNOWN_HOSTS`. La clé privée doit être dédiée à
+Atrium. Vérifier la clé d’hôte du serveur via un canal déjà authentifié avant de
+l’enregistrer. Ne pas utiliser une nouvelle clé d’hôte découverte sans vérification.
+
+Installer une fois `compose.production.yaml` et le script
+`deploy-from-github.sh` (par exemple `/usr/local/sbin/atrium-deploy`), détenus par
+root, non modifiables par le compte de déploiement. Autoriser la clé SSH dédiée
+uniquement avec une commande forcée qui exécute ce script et l’option OpenSSH
+`restrict` (pas de shell général, ni de redirection ou d’agent). Ne pas donner
+l’accès au socket Docker directement au compte SSH de déploiement. Le script
+se charge de tirer le digest exact, de lancer Compose et de vérifier l’état.
+Conserver le dernier digest, la configuration Compose installée et une
+sauvegarde PostgreSQL testée avant les mises à niveau du schéma.
