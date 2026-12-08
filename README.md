@@ -23,11 +23,36 @@ Le propriétaire ouvre **Portefeuille → Clés des assistants IA → Gérer les
 - **Lecture** (`reader`) : consulter les projets, tâches, rapports et historiques.
 - **Modification** (`editor`) : lire et, sur les projets autorisés, créer ou modifier des épiques et tickets, enregistrer des notes ou des rapports. Les écritures sont attribuées au compte IA dans l’historique des tickets.
 
-Un sous-projet doit être autorisé explicitement. Les deux rôles n’ont ni accès propriétaire ni droit de gérer les clés ou de valider une revue humaine. La clé Atrium ne donne aucun droit GitHub, de fusion ou de déploiement. Elle ne donne pas non plus accès aux brouillons privés.
+Pour une clé limitée, chaque sous-projet doit être autorisé explicitement. Les deux rôles n’ont ni accès propriétaire ni droit de gérer les clés ou de valider une revue humaine. La clé Atrium ne donne aucun droit GitHub, de fusion ou de déploiement. Elle ne donne pas non plus accès aux brouillons privés.
+
+L’option **Clé universelle · Administration** crée une seule clé partageable entre les IA. Elle couvre les projets et sous-projets actuels et futurs, leur création et leur archivage, les brouillons, les tickets et la configuration de suivi du portefeuille. Elle ne permet pas de gérer les clés, d’usurper une revue humaine ou d’agir directement sur GitHub ou le serveur. Seul le propriétaire peut la créer ou la révoquer. La révocation coupe tous les clients qui la partagent.
+
+Chaque appel avec la clé universelle exige un nom d’IA : en MCP, configure `ATRIUM_MCP_NAME` séparément dans chaque client ; en REST, envoie `X-Atrium-Assistant-Name` avec le nom encodé via `encodeURIComponent`. Les tickets attribuent les actions à ce nom et au type IA. Ce nom est déclaré, non vérifié : un autre détenteur de la même clé peut utiliser le même nom. Pour une attribution liée à un secret distinct, préfère une clé limitée par assistant.
 
 La clé est affichée **une seule fois**. La transmettre par un canal privé adapté au client et la stocker dans son gestionnaire de secrets, jamais dans le README, un commit, un ticket ou une sortie de commande. Pour retirer l’accès, **Révoquer** dans le même panneau ; si une clé est perdue, en créer une nouvelle après révocation.
 
 ### 2. Connecter le client
+
+**Configurer les variables sur l’ordinateur.** Le connecteur lit l’environnement du processus qui le lance, sans option spécifique au système :
+
+- `ATRIUM_MCP_TOKEN` : la clé universelle, identique pour les IA qui la partagent.
+- `ATRIUM_MCP_NAME` : un nom différent pour chaque IA (par exemple `Alix` ou `Codex`). Si deux clients tournent sur le même compte, définis ce nom dans le réglage de chaque client ou dans son lanceur, pas comme valeur commune au compte.
+- `ATRIUM_API_ORIGIN` : `https://atrium.omicroncreative.com` (sans `/api`).
+
+**Windows :** ouvre « Modifier les variables d’environnement pour votre compte », ajoute le jeton et l’origine aux *variables utilisateur*, puis ferme et relance le client IA. N’utilise pas les variables de tous les utilisateurs.
+
+**macOS / Linux :** dans un terminal Bash ou Zsh, saisis la clé sans l’afficher ni l’inscrire dans l’historique, puis lance le client depuis ce même terminal :
+
+```bash
+printf 'Clé Atrium : '
+IFS= read -rs ATRIUM_MCP_TOKEN
+printf '\n'
+export ATRIUM_MCP_TOKEN
+export ATRIUM_API_ORIGIN=https://atrium.omicroncreative.com
+export ATRIUM_MCP_NAME=Alix
+```
+
+Pour une application graphique lancée indépendamment du terminal, injecte les mêmes variables dans l’environnement de son processus MCP depuis le coffre ou les réglages privés du client. Une application déjà ouverte ne récupère pas rétroactivement les variables. Les variables de compte ne sont pas un coffre : les processus lancés sous ce compte peuvent y avoir accès. Ne mets jamais la clé dans un fichier versionné ou dans une commande avec la valeur écrite en clair.
 
 **Avec MCP (recommandé si le client le prend en charge).** Dans un clone du dépôt, exécuter `npm ci` puis `npm run build:api`. Dans le client, configurer un serveur **stdio** avec :
 
@@ -56,7 +81,7 @@ printf 'header = "Authorization: Bearer %s"\n' "${ATRIUM_MCP_TOKEN:?Clé IA manq
 | Modifier un ticket | `PATCH /api/projects/<projectId>/tasks/<taskId>` |
 | Relire son historique | `GET /api/projects/<projectId>/tasks/<taskId>/history?page=0` |
 
-Les écritures JSON utilisent `Content-Type: application/json`. Pour modifier un ticket, passer sa dernière `revision` dans `expectedRevision`, et ne changer que les champs demandés. Par exemple : `{"status":"doing","expectedRevision":"<revision relue>","nextAction":"Vérifier le parcours mobile"}`. Les valeurs de statut de l’API sont `todo`, `doing`, `ai_review` et `done` ; la revue humaine est suivie séparément. Relire le ticket après l’écriture. Un `401` demande de vérifier le jeton, un `403` le rôle ou l’action autorisée, un `404` l’identifiant **ou** le périmètre, et un `409` de relire la fiche avant de modifier de nouveau.
+Les écritures JSON utilisent `Content-Type: application/json`. Pour modifier un ticket, passer sa dernière `revision` dans `expectedRevision`, et ne changer que les champs demandés. Par exemple : `{"status":"doing","expectedRevision":"<revision relue>","nextAction":"Vérifier le parcours mobile"}`. Les valeurs de statut de l’API sont `todo`, `doing`, `ai_review` et `done` ; la revue humaine est suivie séparément. Relire le ticket après l’écriture. Un `401` demande de vérifier le jeton, un `400` avec la clé universelle demande notamment de vérifier le nom IA, un `403` le rôle ou l’action autorisée, un `404` l’identifiant **ou** le périmètre, et un `409` de relire la fiche avant de modifier de nouveau.
 
 ### 3. Guider un nouvel assistant
 

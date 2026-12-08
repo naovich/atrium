@@ -47,12 +47,23 @@ const credentials = z.array(z.strictObject({
   name:title, sha256:z.string().regex(/^[a-f0-9]{64}$/),
   projectIds:z.array(uuid).min(1), role:z.enum(['reader','editor']),
 })).max(100);
-export type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant'|'human';name:string;projectIds:string[];role:'reader'|'editor'};
+export type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant'|'human';name:string;projectIds:string[];role:'reader'|'editor'|'admin'};
 const HUMAN_EDIT=Symbol('atrium:human-editor');
 export const HumanEdit=()=>SetMetadata(HUMAN_EDIT,true);
-const allowed=(actor:Actor,id:string)=>actor.kind==='owner'||actor.projectIds.includes(id);
+const assistantNameHeader='x-atrium-assistant-name';
+function declaredAssistantName(value:LocalHeaders[string]){
+  const error=()=>new BadRequestException('Nom IA requis dans X-Atrium-Assistant-Name (encodé pour une URL).');
+  if(typeof value!=='string'||value.length>1920||value.includes(','))throw error();
+  let decoded:string;
+  try{decoded=decodeURIComponent(value).trim();}catch{throw error();}
+  if(!decoded||decoded.length>160||/[\p{Cc}\p{Cf}\p{Cs}]/u.test(decoded))throw error();
+  return decoded;
+}
+export const managesPortfolio=(actor:Actor)=>actor.kind==='owner'||(actor.kind==='assistant'&&actor.role==='admin');
+const visibleProjects=(actor:Actor)=>actor.kind==='owner'||managesPortfolio(actor)?undefined:inArray(projects.id,actor.projectIds);
+const allowed=(actor:Actor,id:string)=>actor.kind==='owner'||managesPortfolio(actor)||actor.projectIds.includes(id);
 type AtriumRequest = {headers:LocalHeaders;params:{projectId?:string};method:string;path:string;actor:Actor};
-const auditFields=(actor:Actor):{actorName:string;source:TaskAuditSource}=>({
+export const auditFields=(actor:Actor):{actorName:string;source:TaskAuditSource}=>({
   actorName:actor.name,source:actor.kind==='owner'?actor.source:actor.kind,
 });
 function changesOf(before:Partial<typeof tasks.$inferSelect>,after:typeof tasks.$inferSelect,keys:ReadonlyArray<keyof z.infer<typeof taskInput>>){
@@ -110,12 +121,13 @@ export class AccessGuard implements CanActivate {
     const user=human ?? (token.length>=32 ? this.agents.find(match)??(this.production?managedAgentKeys().find(match):undefined) : undefined);
     if(!user) throw new UnauthorizedException('Clé d’accès invalide.');
     const projectId=req.params.projectId;
-    if(projectId&&!user.projectIds.includes(projectId)) throw new NotFoundException('Projet introuvable.');
-    if(req.method!=='GET'&&(user.role!=='editor'||!projectId||
-      (human?!Reflect.getMetadata(HUMAN_EDIT,ctx.getHandler()):ctx.getHandler().name==='review'))) {
-      throw new ForbiddenException('Cette action n’est pas autorisée pour ce compte.');
-    }
-    req.actor={kind:human?'human':'assistant',name:user.name,projectIds:user.projectIds,role:user.role};
+    const assistantAdmin=!human&&user.role==='admin';
+    if(projectId&&user.role!=='admin'&&!user.projectIds.includes(projectId)) throw new NotFoundException('Projet introuvable.');
+    if(req.method!=='GET'&&(
+      (human?!Reflect.getMetadata(HUMAN_EDIT,ctx.getHandler()):ctx.getHandler().name==='review')||
+      (!assistantAdmin&&(user.role!=='editor'||!projectId))
+    )) throw new ForbiddenException('Cette action n’est pas autorisée pour ce compte.');
+    req.actor={kind:human?'human':'assistant',name:assistantAdmin?declaredAssistantName(req.headers[assistantNameHeader]):user.name,projectIds:user.projectIds,role:user.role};
     return true;
   }
 }
@@ -161,7 +173,7 @@ export class AtriumController {
   }
 
   private owner(req:AtriumRequest){
-    if(req.actor.kind!=='owner')throw new ForbiddenException('Le propriétaire gère les liens entre projets.');
+    if(!managesPortfolio(req.actor))throw new ForbiddenException('Droit de gestion du portefeuille requis.');
   }
   private async checkParent(db:Pick<Awaited<Storage['db']>,'select'>,id:string,parentId:string|null){
     const checked=new Set([parse(uuid,id)]);
@@ -178,7 +190,7 @@ export class AtriumController {
   }
   @Get() async list(@Req() req:AtriumRequest) {
     const db=await this.db;
-    const visible=req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds);
+    const visible=visibleProjects(req.actor);
     const rows=await db.select({
       project:projects,
       blockedCount:sql<number>`count(${tasks.id}) filter (where ${tasks.blocked})`.mapWith(Number),
@@ -238,7 +250,7 @@ export class AtriumController {
   }
   @Get(':projectId') async read(@Param('projectId') id:string,@Req() req:AtriumRequest) {
     const project=await this.loadProject(id),db=await this.db;
-    const visible=req.actor.kind==='owner'?undefined:inArray(projects.id,req.actor.projectIds);
+    const visible=visibleProjects(req.actor);
     const parentId=project.parentId&&allowed(req.actor,project.parentId)?project.parentId:null;
     const [epicRows,taskRows,memory,parentRows,children,dependencies]=await Promise.all([
       db.select().from(epics).where(eq(epics.projectId,id)).orderBy(asc(epics.createdAt),asc(epics.id)),
@@ -250,7 +262,7 @@ export class AtriumController {
         .where(and(eq(projectDependencies.projectId,id),visible)).orderBy(asc(projects.name)),
     ]);
     const reviewRows=taskRows.length ? await db.select().from(reviews).where(inArray(reviews.taskId,taskRows.map(t=>t.id))).orderBy(desc(reviews.createdAt)) : [];
-    const [origin]=req.actor.kind==='owner'?await (await this.db).select({id:projectDrafts.id}).from(projectDrafts)
+    const [origin]=managesPortfolio(req.actor)?await (await this.db).select({id:projectDrafts.id}).from(projectDrafts)
       .where(eq(projectDrafts.projectId,project.id)).limit(1):[];
     return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), reviews:reviewRows, memory };
   }

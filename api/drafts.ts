@@ -3,7 +3,7 @@ import { createHash,timingSafeEqual } from 'node:crypto';
 import { and,desc,eq,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { draftEpicLimit,draftNotesLimit,draftTaskLimit,draftTitleLimit } from '../shared/drafts';
-import { AccessGuard,type Actor } from './projects';
+import { AccessGuard,auditFields,managesPortfolio,type Actor } from './projects';
 import { epics,projectDrafts,projects,taskAudit,tasks } from './schema';
 import { Storage } from './storage';
 
@@ -49,7 +49,7 @@ export class DraftAccessGuard implements CanActivate {
       req.draftIntake=true;return true;
     }
     this.existing.canActivate(ctx);
-    if(req.actor?.kind!=='owner')throw new ForbiddenException('Les brouillons sont réservés au propriétaire.');
+    if(!managesPortfolio(req.actor))throw new ForbiddenException('Droit de gestion du portefeuille requis.');
     return true;
   }
 }
@@ -121,9 +121,7 @@ export class DraftsController {
       const addTasks=async(names:string[],epicId:string|null)=>{
         if(!names.length)return;
         const added=await tx.insert(tasks).values(names.map(name=>({projectId:project.id,epicId,name}))).returning();
-        const actor=req.actor;
-        if(actor.kind!=='owner')throw new ForbiddenException();
-        await tx.insert(taskAudit).values(added.map(task=>({taskId:task.id,kind:'created' as const,actorName:actor.name,source:actor.source,
+        await tx.insert(taskAudit).values(added.map(task=>({taskId:task.id,kind:'created' as const,...auditFields(req.actor),
           changes:{name:{before:null,after:task.name},epicId:{before:null,after:task.epicId},status:{before:null,after:task.status}}})));
       };
       for(const entry of data.epics??[]){

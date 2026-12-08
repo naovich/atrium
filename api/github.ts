@@ -5,7 +5,7 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { EvidenceObservation, EvidenceSnapshot } from './evidence-source';
 import { gitLabEvidence, gitLabRepoName } from './gitlab';
-import { AccessGuard } from './projects';
+import { AccessGuard,managesPortfolio,type Actor } from './projects';
 import { gitEvents, projects, repositories, tasks } from './schema';
 import { Storage } from './storage';
 import { targetedWatches } from './watch-schema';
@@ -22,7 +22,7 @@ const linkInput=z.strictObject({name:z.string(),provider:z.enum(['github','gitla
 type Repo=typeof repositories.$inferSelect;
 type Event=EvidenceObservation;
 type GitHubSnapshot=EvidenceSnapshot&{issueStatus:'disabled'|'unavailable'|'synced'};
-type ActorRequest={actor:{kind:'owner'|'assistant'},rawBody?:Buffer};
+type ActorRequest={actor:Actor,rawBody?:Buffer};
 const shape=z.looseObject({}).nullish().transform(x=>x??{});
 const obj=(value:unknown):Record<string,unknown>=>{const r=shape.safeParse(value);return r.success?r.data:{};};
 const str=(v:unknown)=>typeof v==='string'?v:'';
@@ -233,7 +233,7 @@ export class GitHub {
 @UseGuards(AccessGuard)
 export class GitHubController{
   constructor(private readonly github:GitHub){}
-  private owner(req:ActorRequest){if(req.actor.kind!=='owner')throw new ForbiddenException('Cette opération Git est réservée au propriétaire.');}
+  private owner(req:ActorRequest){if(!managesPortfolio(req.actor))throw new ForbiddenException('Droit de gestion du portefeuille requis.');}
   @Get() list(@Param('projectId') id:string){return this.github.list(id);}
   @Post() attach(@Req() req:ActorRequest,@Param('projectId') id:string,@Body() data:unknown){this.owner(req);return this.github.attach(id,data);}
   @Post(':repoId/sync') sync(@Req() req:ActorRequest,@Param('projectId') id:string,@Param('repoId') repoId:string){this.owner(req);return this.github.sync(id,repoId);}

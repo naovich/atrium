@@ -1,10 +1,10 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { AccessGuard } from './projects';
+import { AccessGuard,managesPortfolio,type Actor } from './projects';
 import { TargetedWatch } from './targeted-watch';
 
-type ActorRequest={actor:{kind:string}};
+type ActorRequest={actor:Actor};
 const owner=(req:ActorRequest)=>{
-  if(req.actor.kind!=='owner')throw new ForbiddenException('Suivi et rapports réservés au propriétaire.');
+  if(!managesPortfolio(req.actor))throw new ForbiddenException('Droit de gestion du portefeuille requis.');
 };
 
 @Controller('projects/:projectId/targeted-watches')

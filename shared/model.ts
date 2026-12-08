@@ -34,4 +34,4 @@ export interface TargetedWatch { id:string; kind:WatchKind; title:string; dueAt:
 export type ReportFrequency='daily'|'weekly';
 export interface ReportSnapshot { generatedAt:string; projects:{id:string;name:string;nextAction:string;todo:number;active:number;completed:number;blocked:string[];decisions:string[]}[] }
 export interface ReportSchedule { id:string; title:string; frequency:ReportFrequency; projectIds:string[]; nextRunAt:string; enabled:boolean; latest:ReportSnapshot|null }
-export interface Access { name:string; kind:'owner'|'human'|'assistant'; role:'reader'|'editor' }
+export interface Access { name:string; kind:'owner'|'human'|'assistant'; role:'reader'|'editor'|'admin' }

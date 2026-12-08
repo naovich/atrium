@@ -14,7 +14,8 @@ const key=process.env.ATRIUM_MCP_TOKEN;
 const intake=process.env.ATRIUM_MCP_DRAFT_INTAKE_TOKEN;
 if ((!key&&!intake)||(key&&key.length<32)||(intake&&intake.length<32)||(key&&key===intake))
   throw new Error('Configure an assistant project token or a distinct draft intake token; do not use the owner key.');
-const actor=process.env.ATRIUM_MCP_NAME??'Assistant MCP';
+const declaredActor=process.env.ATRIUM_MCP_NAME?.trim();
+const actor=declaredActor||'Assistant MCP';
 const server=new McpServer({name:'atrium',version:'0.1.0'});
 const id=z.uuid();
 const revision=z.string().regex(/^[a-f0-9]{64}$/).describe('Valeur revision renvoyée par read_project avant de commencer la modification.');
@@ -26,7 +27,7 @@ async function callApi(token:string,method:string,path:string,body?:unknown){
   try {
     const response=await fetch(new URL('/api'+path,origin),{
       method,redirect:'error',signal:AbortSignal.timeout(10_000),
-      headers:{Authorization:'Bearer '+token, ...(body===undefined?{}:{'Content-Type':'application/json'})},
+      headers:{Authorization:'Bearer '+token, ...(token===key&&declaredActor?{'X-Atrium-Assistant-Name':encodeURIComponent(declaredActor)}:{}), ...(body===undefined?{}:{'Content-Type':'application/json'})},
       body:body===undefined?undefined:JSON.stringify(body),
     });
     const data=await response.json().catch(()=>({message:'Réponse API illisible.'}));
@@ -47,6 +48,12 @@ server.registerTool('save_project_report',{description:'Enregistrer un instantan
 server.registerTool('list_saved_reports',{description:'Lister les comptes rendus enregistrés d’un projet autorisé.',inputSchema:{projectId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,page})=>call('GET','/'+projectId+'/reports?page='+(page??0)));
 server.registerTool('read_saved_report',{description:'Lire un compte rendu enregistré d’un projet autorisé.',inputSchema:{projectId:id,reportId:id},annotations:{readOnlyHint:true}},({projectId,reportId})=>call('GET','/'+projectId+'/reports/'+reportId));
 server.registerTool('export_project',{description:'Exporter les données et décisions d’un projet autorisé en JSON.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/export'));
+server.registerTool('create_project',{description:'Créer un projet Atrium, éventuellement sous un parent. Clé universelle requise ; aucun dépôt Git n’est créé.',inputSchema:{name:title,description:details.min(1),parentId:id.optional(),nextAction:details.optional()}},body=>call('POST','',body));
+server.registerTool('set_project_archived',{description:'Archiver ou réactiver un projet Atrium. Clé universelle requise.',inputSchema:{projectId:id,expectedRevision:revision,archived:z.boolean()}},({projectId,...body})=>call('PATCH','/'+projectId,body));
+server.registerTool('list_portfolio_drafts',{description:'Lister les brouillons du portefeuille. Clé universelle requise.',inputSchema:{},annotations:{readOnlyHint:true}},()=>callApi(key,'GET','/drafts'));
+server.registerTool('read_portfolio_draft',{description:'Lire un brouillon du portefeuille. Clé universelle requise.',inputSchema:{draftId:id},annotations:{readOnlyHint:true}},({draftId})=>callApi(key,'GET','/drafts/'+draftId));
+server.registerTool('create_portfolio_draft',{description:'Créer un brouillon du portefeuille. Clé universelle requise.',inputSchema:{title:z.string().max(draftTitleLimit).optional(),notes:z.string().max(draftNotesLimit).optional()}},body=>callApi(key,'POST','/drafts',body));
+server.registerTool('convert_portfolio_draft',{description:'Convertir un brouillon en projet seulement sur demande. Clé universelle requise, aucun dépôt Git créé.',inputSchema:{draftId:id,expectedRevision:z.number().int().min(1),name:title,description:details.min(1),tasks:z.array(title).max(50).optional()}},({draftId,...body})=>callApi(key,'POST','/drafts/'+draftId+'/convert',body));
 server.registerTool('update_project',{description:'Mettre à jour la description et la prochaine action d’un projet existant.',inputSchema:{projectId:id,expectedRevision:revision, changes:z.strictObject({name:title.optional(),description:details.min(1).optional(),nextAction:details.optional(),links:details.optional()})}},({projectId,changes,expectedRevision})=>call('PATCH','/'+projectId,{...changes,expectedRevision}));
 const epicData=z.strictObject({name:title,goal:details.optional(),criteria:details.optional(),priority:z.enum(priorities).optional()});
 server.registerTool('create_epic',{description:'Créer un epic pour un projet.',inputSchema:{projectId:id,epic:epicData}},({projectId,epic})=>call('POST','/'+projectId+'/epics',epic));
