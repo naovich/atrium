@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { readFileSync, statSync } from 'fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -14,8 +15,29 @@ const key=process.env.ATRIUM_MCP_TOKEN;
 const intake=process.env.ATRIUM_MCP_DRAFT_INTAKE_TOKEN;
 if ((!key&&!intake)||(key&&key.length<32)||(intake&&intake.length<32)||(key&&key===intake))
   throw new Error('Configure an assistant project token or a distinct draft intake token; do not use the owner key.');
-const declaredActor=process.env.ATRIUM_MCP_NAME?.trim();
-const actor=declaredActor||'Assistant MCP';
+function sanitizeActor(name:string):string{
+  return name.trim().toLowerCase().replace(/\s+/g,'-');
+}
+const staticActor=sanitizeActor(process.env.ATRIUM_MCP_NAME||'');
+let actorFileCache={mtime:-1,size:-1,name:''};
+let fileWarned=false;
+function warnOnce(message:string){if(!fileWarned){fileWarned=true;console.error('[atrium-mcp] '+message);}}
+function resolveActor():string{
+  if(staticActor)return staticActor;
+  const file=process.env.ATRIUM_MCP_NAME_FILE?.trim();
+  if(!file)return '';
+  try{
+    const stat=statSync(file);
+    if(!stat.isFile()||stat.size>4096){warnOnce('ATRIUM_MCP_NAME_FILE doit désigner un fichier régulier de 4 Ko maximum ; nom non résolu.');return '';}
+    if(stat.mtimeMs!==actorFileCache.mtime||stat.size!==actorFileCache.size){
+      actorFileCache={mtime:stat.mtimeMs,size:stat.size,name:sanitizeActor(readFileSync(file,'utf8'))};
+    }
+    return actorFileCache.name;
+  }catch(error:any){
+    if(error?.code!=='ENOENT')warnOnce('ATRIUM_MCP_NAME_FILE illisible ('+(error?.code??error)+') ; nom non résolu.');
+    return '';
+  }
+}
 const server=new McpServer({name:'atrium',version:'0.1.0'});
 const id=z.uuid();
 const revision=z.string().regex(/^[a-f0-9]{64}$/).describe('Valeur revision renvoyée par read_project avant de commencer la modification.');
@@ -23,11 +45,12 @@ const title=z.string().trim().min(1).max(160);
 const details=z.string().trim().max(12000);
 const short=z.string().trim().max(250);
 
-async function callApi(token:string,method:string,path:string,body?:unknown){
+async function callApi(token:string,method:string,path:string,body?:unknown,actor?:string){
   try {
+    const actorName=actor??(token===key?resolveActor():'');
     const response=await fetch(new URL('/api'+path,origin),{
       method,redirect:'error',signal:AbortSignal.timeout(10_000),
-      headers:{Authorization:'Bearer '+token, ...(token===key&&declaredActor?{'X-Atrium-Assistant-Name':encodeURIComponent(declaredActor)}:{}), ...(body===undefined?{}:{'Content-Type':'application/json'})},
+      headers:{Authorization:'Bearer '+token, ...(actorName?{'X-Atrium-Assistant-Name':encodeURIComponent(actorName)}:{}), ...(body===undefined?{}:{'Content-Type':'application/json'})},
       body:body===undefined?undefined:JSON.stringify(body),
     });
     const data=await response.json().catch(()=>({message:'Réponse API illisible.'}));
@@ -37,7 +60,7 @@ async function callApi(token:string,method:string,path:string,body?:unknown){
   }
 }
 if(key){
-const call=(method:string,path:string,body?:unknown)=>callApi(key,method,'/projects'+path,body);
+const call=(method:string,path:string,body?:unknown,actor?:string)=>callApi(key,method,'/projects'+path,body,actor);
 server.registerTool('list_projects',{description:'Lister les projets accessibles à cet assistant.',inputSchema:{},annotations:{readOnlyHint:true}},()=>call('GET',''));
 server.registerTool('read_project',{description:'Lire la description, le backlog, la mémoire et les revues d’un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId));
 server.registerTool('read_alerts',{description:'Consulter les alertes et les préférences de surveillance d’un projet autorisé.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/alerts'));
@@ -66,7 +89,7 @@ const taskData=z.strictObject({
 server.registerTool('create_task',{description:'Ajouter une tâche au backlog, avec ou sans epic.',inputSchema:{projectId:id,task:taskData}},({projectId,task})=>call('POST','/'+projectId+'/tasks',task));
 server.registerTool('read_task_history',{description:'Consulter les modifications d’une tâche, leurs auteurs et leur date.',inputSchema:{projectId:id,taskId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,taskId,page})=>call('GET','/'+projectId+'/tasks/'+taskId+'/history?page='+(page??0)));
 server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut et les preuves. Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,expectedRevision:revision,changes:taskData.partial()}},({projectId,taskId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/tasks/'+taskId,{...changes,expectedRevision}));
-server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>call('POST','/'+projectId+'/memory',{...entry,author:actor}));
+server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>{const actor=resolveActor();return call('POST','/'+projectId+'/memory',{...entry,author:actor||'Assistant MCP'},actor);});
 server.registerTool('update_memory',{description:'Corriger une note en conservant sa version précédente.',inputSchema:{projectId:id,memoryId:id,expectedRevision:z.number().int().positive(),changes:z.strictObject({kind:z.enum(['decision','finding','blocker']).optional(),title:title.optional(),notes:details.min(1).optional(),source:details.optional()})}},({projectId,memoryId,expectedRevision,changes})=>call('PATCH','/'+projectId+'/memory/'+memoryId,{...changes,expectedRevision}));
 server.registerTool('read_memory_history',{description:'Consulter les versions précédentes et les auteurs des corrections.',inputSchema:{projectId:id,memoryId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,memoryId,page})=>call('GET','/'+projectId+'/memory/'+memoryId+'/history?page='+(page??0)));
 }

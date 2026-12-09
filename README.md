@@ -37,7 +37,10 @@ La clé est affichée **une seule fois**. La transmettre par un canal privé ada
 
 - `ATRIUM_MCP_TOKEN` : la clé universelle, identique pour les IA qui la partagent.
 - `ATRIUM_MCP_NAME` : un nom différent pour chaque IA (par exemple `Alix` ou `Codex`). Si deux clients tournent sur le même compte, définis ce nom dans le réglage de chaque client ou dans son lanceur, pas comme valeur commune au compte.
+- `ATRIUM_MCP_NAME_FILE` : facultatif — chemin d’un fichier dont le contenu donne le nom de l’IA (par exemple écrit par un hook de statut qui suit le modèle actif). Le pont relit le fichier à chaque changement (cache invalidé par date de modification et taille ; fichier limité à 4 Ko). Priorité : `ATRIUM_MCP_NAME` fixe, puis ce fichier, sinon aucun nom n’est déclaré et la clé universelle est refusée par l’API.
 - `ATRIUM_API_ORIGIN` : `https://atrium.omicroncreative.com` (sans `/api`).
+
+Le pont MCP normalise le nom déclaré avant de l’envoyer : suppression des espaces inutiles, mise en minuscules et remplacement des espaces par des tirets (`Mon Assistant` devient `mon-assistant`). Cette normalisation s’applique à `ATRIUM_MCP_NAME` comme au contenu de `ATRIUM_MCP_NAME_FILE` ; les clients REST envoient le nom brut dans `X-Atrium-Assistant-Name`.
 
 **Windows :** ouvre « Modifier les variables d’environnement pour votre compte », ajoute le jeton et l’origine aux *variables utilisateur*, puis ferme et relance le client IA. N’utilise pas les variables de tous les utilisateurs.
 
