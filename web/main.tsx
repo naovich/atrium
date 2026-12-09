@@ -209,6 +209,9 @@ function App(){
   const draggedTask=useRef<string|null>(null);
   const [dropTarget,setDropTarget]=useState<Stage|null>(null),[movingTask,setMovingTask]=useState<string|null>(null);
   const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
+  const [menuOpen,setMenuOpen]=useState(false);
+  const menuButton=useRef<HTMLButtonElement>(null);
+  useEffect(()=>setMenuOpen(false),[route]);
   const {view,projectId}=route;
   const [production,setProduction]=useState(false),[signedIn,setSignedIn]=useState(false);
   const ready=local||signedIn||!!key;
@@ -592,10 +595,17 @@ function App(){
 
   return <div className="app">
     <a className="skip-link" href="#atrium-main" onClick={e=>{e.preventDefault();mainRef.current?.focus();}}>Aller au contenu</a>
-    <aside className="sidebar">
-      <div className="brand"><span className="brand-mark" aria-hidden="true">▥</span><strong>Atrium</strong></div>
+    <aside className="sidebar" data-menu-open={menuOpen} onKeyDown={event=>{
+      if(event.key==='Escape'&&menuOpen&&menuButton.current?.getClientRects().length){
+        event.stopPropagation();setMenuOpen(false);menuButton.current.focus();
+      }
+    }}>
+      <div className="brand"><span className="brand-mark" aria-hidden="true">▥</span><strong>Atrium</strong>
+        <button type="button" className="soft mobile-nav-toggle" ref={menuButton} aria-controls="atrium-navigation atrium-account-actions"
+          aria-expanded={menuOpen} onClick={()=>setMenuOpen(open=>!open)}>Menu</button>
+      </div>
       <p className="sidebar-label">ESPACE DE TRAVAIL</p>
-      <nav aria-label="Navigation principale">
+      <nav id="atrium-navigation" aria-label="Navigation principale">
         {(Object.keys(viewLabels) as View[]).map((v,i)=>{
           const label=<><span aria-hidden="true">{['⌂','◇','≡','▥','○','↗','◉'][i]}</span>{viewLabels[v]}</>;
           if(ready&&v==='portfolio')return <a key={v} href="/" onClick={follow} aria-current={v===view&&!draftPage?'page':undefined}>{label}</a>;
@@ -604,7 +614,7 @@ function App(){
         })}
         {ready&&owner&&<a href={draftPath()} onClick={follow} aria-current={draftPage?'page':undefined}><span aria-hidden="true">✎</span>Brouillons</a>}
       </nav>
-      <div className="sidebar-end"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{access?.kind==='human'&&<span>{access.name}{access.role==='reader'?' · Lecture seule':''}</span>}{(key||signedIn)&&<button className="text-button" onClick={async()=>{if(!confirmDraftLeave())return;if(signedIn){try{await api('/session/logout','POST');}catch(e){setError((e as Error).message);return;}}draftDirty.current=false;setSignedIn(false);setKey('');setAccess(null);setEditor(null);setProjects([]);setWorkspace(null);setReport(null);setPortfolioReport(null);setGit(null);}}>Verrouiller</button>}</div>
+      <div className="sidebar-end" id="atrium-account-actions"><button className="soft" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?'Thème clair':'Thème sombre'}</button>{access?.kind==='human'&&<span>{access.name}{access.role==='reader'?' · Lecture seule':''}</span>}{(key||signedIn)&&<button className="text-button" onClick={async()=>{if(!confirmDraftLeave())return;if(signedIn){try{await api('/session/logout','POST');}catch(e){setError((e as Error).message);return;}}draftDirty.current=false;setSignedIn(false);setKey('');setAccess(null);setEditor(null);setProjects([]);setWorkspace(null);setReport(null);setPortfolioReport(null);setGit(null);}}>Verrouiller</button>}</div>
     </aside>
     <main className="main" id="atrium-main" ref={mainRef} tabIndex={-1} aria-busy={booting||loading}>
       {booting?<p role="status">Chargement…</p>:!ready?<section className="panel login">
