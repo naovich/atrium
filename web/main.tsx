@@ -210,8 +210,9 @@ function App(){
   const [dropTarget,setDropTarget]=useState<Stage|null>(null),[movingTask,setMovingTask]=useState<string|null>(null);
   const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
   const [menuOpen,setMenuOpen]=useState(false);
+  const [stageFilter,setStageFilter]=useState<Stage|'all'>('all');
   const menuButton=useRef<HTMLButtonElement>(null);
-  useEffect(()=>setMenuOpen(false),[route]);
+  useEffect(()=>{setMenuOpen(false);setStageFilter('all');},[route]);
   const {view,projectId}=route;
   const [production,setProduction]=useState(false),[signedIn,setSignedIn]=useState(false);
   const ready=local||signedIn||!!key;
@@ -686,11 +687,19 @@ function App(){
           <section className="panel"><h2>À classer</h2><div className="task-list">{drawBacklogTasks(workspace.tasks.filter(t=>!t.epicId))}</div>{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>
         </div>}
         {view==='board'&&workspace&&<>
-          <div className="board-filter"><label className="field">Filtrer par epic<select value={epicFilter} onChange={e=>setEpicFilter(e.target.value)}><option value="all">Tous les epics</option><option value="none">À classer</option>{workspace.epics.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
+          <div className="board-filter">
+            <label className="field mobile-board-status">Filtrer par statut<select value={stageFilter} onChange={e=>setStageFilter(e.target.value as Stage|'all')}>
+              <option value="all">Tous les tickets</option>
+              {stages.map(s=><option key={s} value={s}>{stageLabels[s]}</option>)}
+            </select></label>
+            <label className="field">Filtrer par epic<select value={epicFilter} onChange={e=>setEpicFilter(e.target.value)}><option value="all">Tous les epics</option><option value="none">À classer</option>{workspace.epics.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
           <div className="board">{stages.map(s=><section key={s} className={'column '+s+(dropTarget===s?' drop-target':'')} aria-label={stageLabels[s]}
+            data-mobile-hidden={stageFilter!=='all'&&stageFilter!==s}
             onDragOver={e=>{if(draggedTask.current){e.preventDefault();e.dataTransfer.dropEffect='move';setDropTarget(s);}}}
             onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setDropTarget(current=>current===s?null:current);}}
-            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(t=>drawTask(t))}</section>)}</div>
+            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(t=>drawTask(t))}
+            {stageFilter===s&&!relevant.some(t=>t.status===s)&&<p className="empty mobile-board-empty" role="status">Aucun ticket avec ces filtres.</p>}
+          </section>)}</div>
         </>}
         {view==='git'&&workspace&&<>
           {githubConnection()}

@@ -24,6 +24,9 @@ for(const screen of screens)test.describe(screen.name,()=>{
     const {id}=await project.json() as {id:string};
     const created=await request.post('/api/projects/'+id+'/tasks',{headers:auth,data:{name:task,description:'Détail '+('Information'.repeat(14))}});
     expect(created.status()).toBe(201);
+    const epic=await request.post('/api/projects/'+id+'/epics',{headers:auth,data:{name:'Epic séparé'}});
+    expect(epic.status()).toBe(201);
+    const {id:epicId}=await epic.json() as {id:string};
     await page.goto('/');
     await expect(page.getByLabel('Clé d’accès')).toBeVisible();
     await noDocumentOverflow(page);
@@ -59,6 +62,35 @@ for(const screen of screens)test.describe(screen.name,()=>{
     await noDocumentOverflow(page);
     await page.getByRole('combobox',{name:'Déplacer '+task}).selectOption('doing');
     await expect(page.getByRole('region',{name:'En cours',exact:true}).getByRole('button',{name:task})).toBeVisible();
+    const statusFilter=page.getByRole('combobox',{name:'Filtrer par statut'});
+    const todo=page.getByRole('region',{name:'À faire',exact:true}),doing=page.getByRole('region',{name:'En cours',exact:true});
+    if(screen.width<=700){
+      await expect(statusFilter).toHaveValue('all');
+      await expect(statusFilter.locator('option')).toHaveText(['Tous les tickets','À faire','En cours','En revue IA','Terminé']);
+      await statusFilter.selectOption('doing');
+      await expect(doing.getByRole('button',{name:task})).toBeVisible();
+      await expect(todo).toBeHidden();
+      await expect(page.getByRole('region',{name:'Terminé',exact:true})).toBeHidden();
+      const epicFilter=page.getByRole('combobox',{name:'Filtrer par epic'});
+      await epicFilter.selectOption(epicId);
+      await expect(doing.getByRole('status')).toHaveText('Aucun ticket avec ces filtres.');
+      await expect(doing.getByRole('button',{name:task})).toBeHidden();
+      await epicFilter.selectOption('all');
+      await statusFilter.selectOption('todo');
+      await expect(todo.getByRole('status')).toHaveText('Aucun ticket avec ces filtres.');
+      await expect(doing).toBeHidden();
+      await page.setViewportSize({width:834,height:1112});
+      await expect(statusFilter).toBeHidden();
+      await expect(doing.getByRole('button',{name:task})).toBeVisible();
+      await expect(todo).toBeVisible();
+      await page.setViewportSize({width:screen.width,height:screen.height});
+      await statusFilter.selectOption('all');
+    }else{
+      await expect(statusFilter).toBeHidden();
+    }
+    await expect(todo).toBeVisible();
+    await expect(doing.getByRole('button',{name:task})).toBeVisible();
+    await noDocumentOverflow(page);
     await page.getByRole('button',{name:/Nouvelle tâche/}).click();
     const dialog=page.getByRole('dialog');
     await expect(dialog.getByLabel('Titre de la tâche')).toBeFocused();
