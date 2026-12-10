@@ -12,12 +12,14 @@
 # Optional:
 #   ATRIUM_SSH_KEY     private key for deploy@host (default: the SSH agent / ~/.ssh config)
 #   GHCR_USER          GitHub login owning the token (default: naovich)
+#   ATRIUM_REPO        checkout to deploy (default: the repository holding this script)
 # The VPS host key must already be in ~/.ssh/known_hosts: it is never accepted automatically.
 set -euo pipefail
 export LC_ALL=C
 umask 077
 
-cd -P -- "$(dirname -- "$0")/.."
+# ATRIUM_REPO lets the script run against another clean checkout of main (e.g. before it is merged).
+cd -P -- "${ATRIUM_REPO:-$(dirname -- "$0")/..}"
 host=${ATRIUM_SSH_HOST:?Set ATRIUM_SSH_HOST}
 token=${GHCR_TOKEN:?Set GHCR_TOKEN (write:packages)}
 user=${GHCR_USER:-naovich}
