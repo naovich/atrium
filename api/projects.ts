@@ -212,11 +212,10 @@ export class AtriumController {
     const reminder=guidance.project||guidance.task?' Consigne de la revue IA : '+[guidance.project,guidance.task].filter(Boolean).join(' '):'';
     if(!current||current.status!=='ai_review')
       throw new BadRequestException('Ce projet exige une capture en revue IA : passe d’abord le ticket En revue IA, joins une image, puis termine-le.'+reminder);
-    const [entered]=await tx.select({at:taskAudit.createdAt}).from(taskAudit)
-      .where(and(eq(taskAudit.taskId,current.id),sql`${taskAudit.changes}->'status'->>'after' = 'ai_review'`))
-      .orderBy(desc(taskAudit.createdAt)).limit(1);
+    // Compared in SQL to keep the microsecond precision; a ticket without a logged entry (before the journal) accepts any image.
+    const entered=sql`(select max(${taskAudit.createdAt}) from ${taskAudit} where ${taskAudit.taskId} = ${current.id} and ${taskAudit.changes}->'status'->>'after' = 'ai_review')`;
     const [image]=await tx.select({id:attachments.id}).from(attachments)
-      .where(and(eq(attachments.taskId,current.id),isNull(attachments.reviewId),...(entered?[sql`${attachments.createdAt} >= ${entered.at}`]:[]))).limit(1);
+      .where(and(eq(attachments.taskId,current.id),isNull(attachments.reviewId),sql`${attachments.createdAt} >= coalesce(${entered}, '-infinity'::timestamptz)`)).limit(1);
     if(!image)throw new BadRequestException('Ce projet exige une capture en revue IA : joins au moins une image au ticket depuis son passage En revue IA avant de le terminer.'+reminder);
   }
   private owner(req:AtriumRequest){
@@ -262,6 +261,8 @@ export class AtriumController {
     await this.loadProject(id);
     const {expectedRevision,...input}=parse(projectInput.partial().extend(revisionPatch),body),db=await this.db;
     if(input.archived!==undefined||input.parentId!==undefined)this.owner(req);
+    // The capture rule binds assistants: only a person may switch it.
+    if(input.requireReviewImage!==undefined&&req.actor.kind==='assistant')throw new ForbiddenException('Seule une personne peut activer ou retirer « Capture exigée ».');
     if (!Object.keys(input).length) throw new BadRequestException('Aucune modification.');
     const saved=await db.transaction(async tx=>{
       if(input.parentId!==undefined){

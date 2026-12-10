@@ -31,10 +31,12 @@ test('consignes par phase : écriture par l’IA, consigne renvoyée et capture 
   expect((await patchProject(request,reader,{phaseInstructions:{doing:'x'}})).status()).toBe(403);
   const saved=await patchProject(request,agent,{
     phaseInstructions:{doing:'Travailler sur une branche dédiée.',ai_review:'Lancer l’app, cliquer réellement sur chaque élément modifié et joindre des captures.'},
-    requireReviewImage:true,
   });
   expect(saved.status()).toBe(200);
-  expect(await saved.json()).toMatchObject({requireReviewImage:true,phaseInstructions:{doing:'Travailler sur une branche dédiée.'}});
+  expect(await saved.json()).toMatchObject({requireReviewImage:false,phaseInstructions:{doing:'Travailler sur une branche dédiée.'}});
+  // « Capture exigée » s'impose à l'IA : seule une personne la règle.
+  expect((await patchProject(request,agent,{requireReviewImage:true})).status()).toBe(403);
+  expect((await patchProject(request,human,{requireReviewImage:true})).status()).toBe(200);
   // Seules les phases envoyées changent ; un texte vide retire la consigne.
   await patchProject(request,human,{phaseInstructions:{todo:'Relire les critères.'}});
   await patchProject(request,human,{phaseInstructions:{todo:''}});
