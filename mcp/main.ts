@@ -6,6 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { epicStages, priorities, stages } from '../shared/model';
 import { draftNotesLimit,draftTitleLimit } from '../shared/drafts';
+import { sniffImage } from '../shared/image';
 
 const origin=new URL(process.env.ATRIUM_API_ORIGIN??'http://127.0.0.1:3000');
 if (origin.username || origin.password || origin.pathname!=='/' || origin.search || origin.hash ||
@@ -121,6 +122,8 @@ server.registerTool('add_task_image',{description:'Joindre une image (PNG, JPEG,
   }catch{
     return {isError:true,content:[{type:'text' as const,text:'Fichier illisible.'}]};
   }
+  // Only real images leave this machine: never send another kind of local file.
+  if(!sniffImage(image))return {isError:true,content:[{type:'text' as const,text:'Ce fichier n’est pas une image PNG, JPEG, WebP ou GIF.'}]};
   return sendImage(projectId,taskId,image,name??(path?basename(path):'image'));
 });
 server.registerTool('read_image',{description:'Voir une image jointe à un ticket ou à une revue humaine. Les identifiants sont dans attachments de read_project.',inputSchema:{projectId:id,attachmentId:id},annotations:{readOnlyHint:true}},async ({projectId,attachmentId})=>{

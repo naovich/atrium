@@ -1,7 +1,8 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, PayloadTooLargeException, Post, Query, Req, Res, StreamableFile, UnsupportedMediaTypeException, UseGuards } from '@nestjs/common';
 import { and, count, eq, getTableColumns, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { attachmentMaxBytes, attachmentMaxCount, attachmentTypes, type AttachmentType } from '../shared/model';
+import { attachmentMaxBytes, attachmentMaxCount, type AttachmentType } from '../shared/model';
+import { sniffImage } from '../shared/image';
 import { AccessGuard, auditFields, HumanEdit, HumanOnly, type Actor } from './projects';
 import { attachments, reviews, taskAudit, tasks } from './schema';
 import { Storage } from './storage';
@@ -16,18 +17,10 @@ function id(value:string){
 }
 const {data:_data,...metadata}=getTableColumns(attachments);
 
-/** Detect the real image format from its first bytes, so a renamed file or an SVG is refused. */
-export function sniffImage(data:Buffer):AttachmentType|null{
-  if(data.length>=8&&data.subarray(0,8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a])))return 'image/png';
-  if(data.length>=3&&data[0]===0xff&&data[1]===0xd8&&data[2]===0xff)return 'image/jpeg';
-  if(data.length>=12&&data.toString('latin1',0,4)==='RIFF'&&data.toString('latin1',8,12)==='WEBP')return 'image/webp';
-  if(data.length>=6&&['GIF87a','GIF89a'].includes(data.toString('latin1',0,6)))return 'image/gif';
-  return null;
-}
 const extensions:Record<AttachmentType,string>={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif'};
 export function attachmentName(raw:unknown,type:AttachmentType){
+  // Express has already decoded the query string.
   let name=typeof raw==='string'?raw:'';
-  try{name=decodeURIComponent(name);}catch{ /* keep the raw value */ }
   name=name.replace(/[\p{Cc}\p{Cf}\p{Cs}/\\]/gu,'').trim().slice(0,120);
   return name||'image.'+extensions[type];
 }
@@ -83,9 +76,9 @@ export class AttachmentsController {
     @Res({passthrough:true}) reply:Reply){
     const row=await this.find(projectId,attachmentId,true);
     reply.setHeader('X-Content-Type-Options','nosniff');
-    // Attachments never change once stored; only the authenticated browser may keep them.
-    reply.setHeader('Cache-Control','private, max-age=86400, immutable');
-    return new StreamableFile(row.data!,{type:row.contentType,length:row.size,disposition:'inline; filename*=UTF-8\'\''+encodeURIComponent(row.name)});
+    // Cache-Control stays no-store (AccessGuard): a locked session must not leave readable images behind.
+    const encoded=encodeURIComponent(row.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+    return new StreamableFile(row.data!,{type:row.contentType,length:row.size,disposition:"inline; filename*=UTF-8''"+encoded});
   }
   @HumanEdit()
   @Delete(':projectId/attachments/:attachmentId') async removeImage(@Param('projectId') projectId:string,@Param('attachmentId') attachmentId:string,@Req() req:Request){

@@ -6,9 +6,10 @@ const authHeaders=(ownerKey:string):Record<string,string>=>({'X-Atrium-Local':'1
 const sizeLabel=(bytes:number)=>bytes<1024*1024?Math.max(1,Math.round(bytes/1024))+' Ko':(bytes/1024/1024).toFixed(1).replace('.',',')+' Mo';
 const accepted=(type:string)=>(attachmentTypes as readonly string[]).includes(type);
 
-/** Recompress a capture to WebP, at most 2000 px wide, in the browser. GIFs keep their animation. */
+/** Recompress a capture (PNG or JPEG) to WebP, at most 2000 px wide, in the browser. */
 export async function prepareImage(file:File):Promise<File>{
-  if(file.type==='image/gif'||typeof createImageBitmap!=='function')return file;
+  // GIF and WebP may be animated: a canvas would keep only their first frame.
+  if(file.type==='image/gif'||file.type==='image/webp'||typeof createImageBitmap!=='function')return file;
   let bitmap:ImageBitmap;
   try{bitmap=await createImageBitmap(file);}catch{return file;}
   const scale=Math.min(1,maxWidth/bitmap.width);
@@ -58,7 +59,8 @@ function Zoom({src,name,close}:{src:string;name:string;close:()=>void}){
     const dialog=ref.current;dialog?.showModal();
     return ()=>dialog?.close();
   },[]);
-  return <dialog ref={ref} className="image-zoom" aria-label={name} onCancel={e=>{e.preventDefault();close();}} onClick={e=>{if(e.target===e.currentTarget)close();}}>
+  // Stop Escape here: the task dialog around it would otherwise close and lose unsaved edits.
+  return <dialog ref={ref} className="image-zoom" aria-label={name} onCancel={e=>{e.preventDefault();e.stopPropagation();close();}} onClick={e=>{if(e.target===e.currentTarget)close();}}>
     <header className="dialog-head"><p>{name}</p><button className="quiet" type="button" onClick={close} aria-label="Fermer l’image">×</button></header>
     <img src={src} alt={name}/>
   </dialog>;
@@ -133,15 +135,15 @@ export function ImagePicker({existing=0,label='Ajouter des images'}:{existing?:n
       e.preventDefault();
       void add(pasted.map((f,i)=>f.name&&f.name!=='image.png'?f:new File([f],`capture-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}${pasted.length>1?'-'+(i+1):''}.${f.type.split('/')[1]}`,{type:f.type})));
     };
-    form.addEventListener('paste',onPaste);
-    return ()=>form.removeEventListener('paste',onPaste);
+    // Accept a file dropped anywhere on the form, so a near miss never makes the browser leave the page.
+    const hasFiles=(e:DragEvent|globalThis.DragEvent)=>[...(e.dataTransfer?.types??[])].includes('Files');
+    const onDragOver=(e:globalThis.DragEvent)=>{if(hasFiles(e))e.preventDefault();};
+    const onDrop=(e:globalThis.DragEvent)=>{if(!hasFiles(e))return;e.preventDefault();setOver(false);void add([...(e.dataTransfer?.files??[])]);};
+    form.addEventListener('paste',onPaste);form.addEventListener('dragover',onDragOver);form.addEventListener('drop',onDrop);
+    return ()=>{form.removeEventListener('paste',onPaste);form.removeEventListener('dragover',onDragOver);form.removeEventListener('drop',onDrop);};
   });
-  function drop(e:DragEvent<HTMLDivElement>){
-    e.preventDefault();setOver(false);
-    void add([...e.dataTransfer.files]);
-  }
-  return <div ref={zone} className={'image-picker'+(over?' over':'')} onDragOver={e=>{if([...e.dataTransfer.types].includes('Files')){e.preventDefault();setOver(true);}}}
-    onDragLeave={()=>setOver(false)} onDrop={drop}>
+  return <div ref={zone} className={'image-picker'+(over?' over':'')} onDragOver={e=>{if([...e.dataTransfer.types].includes('Files'))setOver(true);}}
+    onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setOver(false);}}>
     <input ref={store} type="file" name="images" multiple hidden tabIndex={-1} aria-hidden="true"/>
     <input ref={chooser} type="file" accept={attachmentTypes.join(',')} multiple hidden onChange={e=>{void add([...(e.target.files??[])]);e.target.value='';}}/>
     <div className="image-picker-head">

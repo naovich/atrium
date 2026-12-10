@@ -47,7 +47,8 @@ async function start() {
   app.useBodyParser('json',{limit:'1mb',type:req=>draftRequest(req)&&jsonRequest(req)});
   app.useBodyParser('json',{limit:'100kb',type:req=>!draftRequest(req)&&jsonRequest(req)});
   // Images are sent raw (not JSON); the controller checks their real format and the 5 Mo limit.
-  app.useBodyParser('raw',{limit:'5mb',type:req=>attachmentUpload(req.url??'')});
+  // Only buffer up to 5 Mo for requests that carry credentials; the others are refused by AccessGuard.
+  app.useBodyParser('raw',{limit:'5mb',type:req=>attachmentUpload(req.url??'')&&!!(req.headers.authorization||req.headers.cookie)});
   const db=await app.get(Storage).db;
   await db.execute(sql`select 1`);
   if(process.env.ATRIUM_SERVE_WEB==='true'){

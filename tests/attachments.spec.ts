@@ -109,7 +109,9 @@ test('coller une capture dans un ticket et joindre une image à une revue',async
   expect(width).toBe(2000);
   await thumbnail.click();
   await expect(page.locator('dialog.image-zoom img')).toBeVisible();
-  await page.getByRole('button',{name:'Fermer l’image'}).click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog.image-zoom')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Modifier la tâche'})).toBeVisible();
   await page.getByRole('button',{name:'Annuler'}).click();
 
   // Revue humaine avec une image choisie par le bouton.
@@ -158,6 +160,9 @@ test('pont MCP : ajouter puis lire une image de ticket',async ()=>{
       const fromFile=await client.callTool({name:'add_task_image',arguments:{projectId,taskId:task.id,path:join(dir,'preuve.png')}});
       expect(fromFile.isError).toBeFalsy();
       expect(JSON.parse((fromFile.content as {text:string}[])[0].text)).toMatchObject({name:'preuve.png',source:'assistant'});
+      writeFileSync(join(dir,'secret.png'),'not an image');
+      const secret=await client.callTool({name:'add_task_image',arguments:{projectId,taskId:task.id,path:join(dir,'secret.png')}});
+      expect(secret.isError).toBe(true);
     }finally{rmSync(dir,{recursive:true,force:true});}
     const neither=await client.callTool({name:'add_task_image',arguments:{projectId,taskId:task.id}});
     expect(neither.isError).toBe(true);
