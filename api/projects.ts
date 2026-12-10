@@ -3,7 +3,7 @@ import { managedAgentKeys } from './agent-keys';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { epicStages, priorities, stages, type TaskChange, type TaskAuditSource } from '../shared/model';
+import { epicStages, phaseGuidance, phaseInstructionMax, priorities, stages, type PhaseInstructions, type Stage, type TaskChange, type TaskAuditSource } from '../shared/model';
 import { importedTaskCode } from '../shared/task-code';
 import { attachments, epics, memoryRevisions, projectDependencies, projectDrafts, projectMemory, projects, reviews, savedReports, taskAudit, tasks } from './schema';
 import { makeProjectReport } from './project-report';
@@ -17,7 +17,21 @@ const uuid = z.uuid().transform(value=>value.toLowerCase());
 const title = z.string().trim().min(1).max(160);
 const details = z.string().trim().max(12000);
 const short = z.string().trim().max(250);
-const projectInput = z.strictObject({ name:title, description:details.min(1), nextAction:details.optional(), links:details.optional(), archived:z.boolean().optional(), parentId:uuid.nullable().optional() });
+/** One optional text per phase. On an edit, only the phases sent change and an empty text removes that phase's instruction. */
+const phaseInstructionsInput=z.strictObject(Object.fromEntries(stages.map(stage=>[stage,z.string().trim().max(phaseInstructionMax).optional()])) as Record<Stage,z.ZodOptional<z.ZodString>>);
+function mergeInstructions(current:PhaseInstructions,changes:Partial<Record<Stage,string|undefined>>|undefined):PhaseInstructions{
+  const merged:PhaseInstructions={...current};
+  for(const stage of stages){
+    const value=changes?.[stage];
+    if(value===undefined)continue;
+    if(value)merged[stage]=value;else delete merged[stage];
+  }
+  // Keep a stable key order so an unchanged edit is detected and revisions stay comparable.
+  return Object.fromEntries(stages.filter(stage=>merged[stage]).map(stage=>[stage,merged[stage]]));
+}
+const sameInstructions=(a:PhaseInstructions,b:PhaseInstructions)=>stages.every(stage=>(a[stage]??'')===(b[stage]??''));
+const projectInput = z.strictObject({ name:title, description:details.min(1), nextAction:details.optional(), links:details.optional(), archived:z.boolean().optional(), parentId:uuid.nullable().optional(),
+  phaseInstructions:phaseInstructionsInput.optional(), requireReviewImage:z.boolean().optional() });
 const dependencyInput = z.strictObject({ dependencyId:uuid });
 const refFields={id:projects.id,name:projects.name,archived:projects.archived};
 const epicInput = z.strictObject({ name:title, goal:details.optional(), criteria:details.optional(), priority:z.enum(priorities).optional(), stage:z.enum(epicStages).optional() });
@@ -29,7 +43,7 @@ const taskOrder=z.strictObject({neighborId:uuid,direction:z.enum(['up','down']),
 const taskInput = z.strictObject({
   name:title, epicId:uuid.nullable().optional(), description:details.optional(), criteria:details.optional(), evidence:details.optional(),
   nextAction:details.optional(), status:z.enum(stages).optional(), priority:z.enum(priorities).optional(), assignee:short.optional(),
-  version:short.optional(), blocked:z.boolean().optional(), needsDecision:z.boolean().optional(),
+  version:short.optional(), blocked:z.boolean().optional(), needsDecision:z.boolean().optional(), phaseInstructions:phaseInstructionsInput.optional(),
 });
 const taskPatch=taskInput.partial().extend({expectedStatus:z.enum(stages).optional(),expectedRevision:revisionInput.optional()});
 const revisionPatch={expectedRevision:revisionInput.optional()};
@@ -72,6 +86,14 @@ export const auditFields=(actor:Actor):{actorName:string;source:TaskAuditSource}
 function changesOf(before:Partial<typeof tasks.$inferSelect>,after:typeof tasks.$inferSelect,keys:ReadonlyArray<keyof z.infer<typeof taskInput>>){
   const changes:Record<string,TaskChange>={};
   for(const key of keys){
+    if(key==='phaseInstructions'){
+      // One history line per phase, so the journal keeps plain text values.
+      for(const stage of stages){
+        const prior=before.phaseInstructions?.[stage]??'',next=after.phaseInstructions[stage]??'';
+        if(prior!==next)changes['phaseInstructions.'+stage]={before:prior||null,after:next||null};
+      }
+      continue;
+    }
     if(before[key]!==after[key])changes[key]={before:before[key]??null,after:after[key]??null};
   }
   return changes;
@@ -160,8 +182,9 @@ export class AtriumController {
     if (!epic) throw new BadRequestException('Cet epic ne fait pas partie du projet.');
   }
   private async lockBacklog(tx:ProjectTransaction,id:string){
-    const [row]=await tx.select({id:projects.id}).from(projects).where(eq(projects.id,id)).for('update');
+    const [row]=await tx.select().from(projects).where(eq(projects.id,id)).for('update');
     if(!row)throw new NotFoundException('Projet introuvable.');
+    return row;
   }
 
   private async reopenEpicFor(tx:ProjectTransaction,projectId:string,epicId:string|null|undefined,status?:string){
@@ -182,6 +205,19 @@ export class AtriumController {
     }
   }
 
+  /** With « Capture exigée », an assistant ends a ticket only from the AI review, once it has attached an image during that review. */
+  private async checkReviewImage(tx:ProjectTransaction,project:typeof projects.$inferSelect,actor:Actor,current:{id:string;status:Stage;phaseInstructions:PhaseInstructions}|null,status:Stage|undefined){
+    if(!project.requireReviewImage||actor.kind!=='assistant'||status!=='done'||current?.status==='done')return;
+    const guidance=phaseGuidance(project,current??{status:'ai_review',phaseInstructions:{}},'ai_review');
+    const reminder=guidance.project||guidance.task?' Consigne de la revue IA : '+[guidance.project,guidance.task].filter(Boolean).join(' '):'';
+    if(!current||current.status!=='ai_review')
+      throw new BadRequestException('Ce projet exige une capture en revue IA : passe d’abord le ticket En revue IA, joins une image, puis termine-le.'+reminder);
+    // Compared in SQL to keep the microsecond precision; a ticket without a logged entry (before the journal) accepts any image.
+    const entered=sql`(select max(${taskAudit.createdAt}) from ${taskAudit} where ${taskAudit.taskId} = ${current.id} and ${taskAudit.changes}->'status'->>'after' = 'ai_review')`;
+    const [image]=await tx.select({id:attachments.id}).from(attachments)
+      .where(and(eq(attachments.taskId,current.id),isNull(attachments.reviewId),sql`${attachments.createdAt} >= coalesce(${entered}, '-infinity'::timestamptz)`)).limit(1);
+    if(!image)throw new BadRequestException('Ce projet exige une capture en revue IA : joins au moins une image au ticket depuis son passage En revue IA avant de le terminer.'+reminder);
+  }
   private owner(req:AtriumRequest){
     if(!managesPortfolio(req.actor))throw new ForbiddenException('Droit de gestion du portefeuille requis.');
   }
@@ -216,7 +252,7 @@ export class AtriumController {
         await tx.execute(sql`lock table projects in share row exclusive mode`);
         await this.checkParent(tx,id,input.parentId);
       }
-      const [saved]=await tx.insert(projects).values({...input,id}).returning();
+      const [saved]=await tx.insert(projects).values({...input,phaseInstructions:mergeInstructions({},input.phaseInstructions),id}).returning();
       return withRevision(saved);
     });
   }
@@ -225,6 +261,8 @@ export class AtriumController {
     await this.loadProject(id);
     const {expectedRevision,...input}=parse(projectInput.partial().extend(revisionPatch),body),db=await this.db;
     if(input.archived!==undefined||input.parentId!==undefined)this.owner(req);
+    // The capture rule binds assistants: only a person may switch it.
+    if(input.requireReviewImage!==undefined&&req.actor.kind==='assistant')throw new ForbiddenException('Seule une personne peut activer ou retirer « Capture exigée ».');
     if (!Object.keys(input).length) throw new BadRequestException('Aucune modification.');
     const saved=await db.transaction(async tx=>{
       if(input.parentId!==undefined){
@@ -234,7 +272,8 @@ export class AtriumController {
       const [current]=await tx.select().from(projects).where(eq(projects.id,id)).for('update');
       if(!current)throw new NotFoundException('Projet introuvable.');
       checkRevision(current,expectedRevision,req.actor.kind==='human');
-      const [row]=await tx.update(projects).set(input).where(eq(projects.id,id)).returning();
+      const values={...input,...(input.phaseInstructions?{phaseInstructions:mergeInstructions(current.phaseInstructions,input.phaseInstructions)}:{})};
+      const [row]=await tx.update(projects).set(values).where(eq(projects.id,id)).returning();
       return row;
     });
     return {...withRevision(saved),parentId:saved.parentId&&allowed(req.actor,saved.parentId)?saved.parentId:null};
@@ -362,10 +401,12 @@ export class AtriumController {
   @HumanEdit()
   @Post(':projectId/tasks') async createTask(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {
     await this.loadProject(id);
-    const data=parse(taskInput,body),db=await this.db;
+    const {phaseInstructions,...input}=parse(taskInput,body),db=await this.db;
+    const data={...input,...(phaseInstructions?{phaseInstructions:mergeInstructions({},phaseInstructions)}:{})};
     await this.checkEpic(id,data.epicId); this.checkDone(data);
-    const saved=await db.transaction(async tx=>{
-      await this.lockBacklog(tx,id);
+    const [saved,project]=await db.transaction(async tx=>{
+      const project=await this.lockBacklog(tx,id);
+      await this.checkReviewImage(tx,project,req.actor,null,data.status);
       const code=importedTaskCode(data.name);
       if(data.status===undefined&&data.epicId){
         const [epic]=await tx.select({stage:epics.stage}).from(epics).where(and(eq(epics.id,data.epicId),eq(epics.projectId,id)));
@@ -381,33 +422,37 @@ export class AtriumController {
       const keys=[...new Set<keyof typeof data>([...(Object.keys(data) as (keyof typeof data)[]),'status'])];
       await tx.insert(taskAudit).values({taskId:row.id,kind:'created',...auditFields(req.actor),changes:changesOf({},row,keys)});
       await this.alerts.recordTask(tx,row);
-      return row;
+      return [row,project] as const;
     });
-    return withRevision(saved);
+    return {...withRevision(saved),guidance:phaseGuidance(project,saved)};
   }
   @HumanEdit()
   @Patch(':projectId/tasks/:taskId') async updateTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest) {
-    const {expectedStatus,expectedRevision,...data}=parse(taskPatch,body),db=await this.db;
+    const {expectedStatus,expectedRevision,phaseInstructions,...input}=parse(taskPatch,body),db=await this.db;
     const where=and(eq(tasks.id,parse(uuid,taskId)),eq(tasks.projectId,parse(uuid,id)));
-    if (!Object.keys(data).length) throw new BadRequestException('Aucune modification.');
-    await this.checkEpic(id,data.epicId);
-    const saved=await db.transaction(async tx=>{
-      await this.lockBacklog(tx,id);
+    if (!Object.keys(input).length&&!phaseInstructions) throw new BadRequestException('Aucune modification.');
+    await this.checkEpic(id,input.epicId);
+    const [saved,project]=await db.transaction(async tx=>{
+      const project=await this.lockBacklog(tx,id);
       const [current]=await tx.select().from(tasks).where(where).for('update');
       if(!current)throw new NotFoundException('Tâche introuvable.');
       if(expectedStatus&&current.status!==expectedStatus)throw new ConflictException('Le statut a changé entre-temps. Le tableau va être actualisé.');
       checkRevision(current,expectedRevision,req.actor.kind==='human');
+      const merged=phaseInstructions&&mergeInstructions(current.phaseInstructions,phaseInstructions);
+      const data={...input,...(merged&&!sameInstructions(merged,current.phaseInstructions)?{phaseInstructions:merged}:{})};
       this.checkDone({...current,...data});
-      if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return current;
+      if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return [current,project] as const;
+      await this.checkReviewImage(tx,project,req.actor,current,data.status);
       const movingEpic=data.epicId!==undefined&&data.epicId!==current.epicId;
       const [saved]=await tx.update(tasks).set({...data,...(movingEpic?{sortOrder:sql`nextval('task_order_seq')`}:{})}).where(where).returning();
       await this.reopenEpicFor(tx,id,saved.epicId,saved.status);
       const changes=changesOf(current,saved,Object.keys(data) as (keyof typeof data)[]);
       await tx.insert(taskAudit).values({taskId:saved.id,kind:'updated',...auditFields(req.actor),changes});
       await this.alerts.recordTask(tx,saved,current);
-      return saved;
+      return [saved,project] as const;
     });
-    return withRevision(saved);
+    // The assistant learns what the (possibly new) phase expects without another call.
+    return {...withRevision(saved),guidance:phaseGuidance(project,saved)};
   }
   @HumanEdit()
   @Patch(':projectId/tasks/:taskId/order') async reorderTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest){
@@ -434,6 +479,16 @@ export class AtriumController {
       };
       return {task:withRevision(await swap(current,neighbor)),neighbor:withRevision(await swap(neighbor,current))};
     });
+  }
+  @Get(':projectId/tasks/:taskId') async readTask(@Param('projectId') id:string,@Param('taskId') taskId:string){
+    const project=await this.loadProject(id),task=await this.loadTask(id,taskId),db=await this.db;
+    const {data:_data,...attachmentFields}=getTableColumns(attachments);
+    const [epicRows,reviewRows,attachmentRows]=await Promise.all([
+      task.epicId?db.select({id:epics.id,name:epics.name,goal:epics.goal}).from(epics).where(eq(epics.id,task.epicId)):[],
+      db.select().from(reviews).where(eq(reviews.taskId,task.id)).orderBy(desc(reviews.createdAt)),
+      db.select(attachmentFields).from(attachments).where(eq(attachments.taskId,task.id)).orderBy(asc(attachments.createdAt),asc(attachments.id)),
+    ]);
+    return {task:withRevision(task),epic:epicRows[0]??null,guidance:phaseGuidance(project,task),reviews:reviewRows,attachments:attachmentRows};
   }
   @Get(':projectId/tasks/:taskId/history') async taskHistory(@Param('projectId') id:string,@Param('taskId') taskId:string,@Query('page') query:unknown){
     const task=await this.loadTask(id,taskId),page=parse(historyPage,query),size=30;

@@ -4,7 +4,7 @@ import { basename } from 'path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { epicStages, priorities, stages } from '../shared/model';
+import { epicStages, phaseInstructionMax, priorities, stages, type Stage } from '../shared/model';
 import { draftNotesLimit,draftTitleLimit } from '../shared/drafts';
 import { sniffImage } from '../shared/image';
 
@@ -46,6 +46,9 @@ const revision=z.string().regex(/^[a-f0-9]{64}$/).describe('Valeur revision renv
 const title=z.string().trim().min(1).max(160);
 const details=z.string().trim().max(12000);
 const short=z.string().trim().max(250);
+const phaseInstructions=z.strictObject(Object.fromEntries(stages.map(stage=>[stage,z.string().trim().max(phaseInstructionMax).optional()])) as Record<Stage,z.ZodOptional<z.ZodString>>)
+  .describe('Consignes pour l’IA, une par phase (backlog, todo, doing, ai_review, done). Seules les phases envoyées changent ; un texte vide retire la consigne de cette phase.');
+const followGuidance='Applique la consigne renvoyée dans guidance (consigne du projet, puis celle du ticket) pour la phase du ticket.';
 
 async function callApi(token:string,method:string,path:string,body?:unknown,actor?:string){
   try {
@@ -64,7 +67,7 @@ async function callApi(token:string,method:string,path:string,body?:unknown,acto
 if(key){
 const call=(method:string,path:string,body?:unknown,actor?:string)=>callApi(key,method,'/projects'+path,body,actor);
 server.registerTool('list_projects',{description:'Lister les projets accessibles à cet assistant.',inputSchema:{},annotations:{readOnlyHint:true}},()=>call('GET',''));
-server.registerTool('read_project',{description:'Lire la description, le backlog, la mémoire, les revues et la liste des images jointes (attachments) d’un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId));
+server.registerTool('read_project',{description:'Lire la description, les consignes par phase (phaseInstructions, requireReviewImage), le backlog, la mémoire, les revues et la liste des images jointes (attachments) d’un projet. Pour travailler sur un ticket, lire plutôt read_task, qui renvoie la consigne de sa phase.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId));
 server.registerTool('read_alerts',{description:'Consulter les alertes et les préférences de surveillance d’un projet autorisé.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/alerts'));
 server.registerTool('read_git_activity',{description:'Lire les dépôts et les derniers événements GitHub importés pour un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/github'));
 server.registerTool('project_report',{description:'Lister les réalisations, blocages, décisions attendues et preuves récentes.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/report'));
@@ -79,7 +82,7 @@ server.registerTool('list_portfolio_drafts',{description:'Lister les brouillons 
 server.registerTool('read_portfolio_draft',{description:'Lire un brouillon du portefeuille. Clé universelle requise.',inputSchema:{draftId:id},annotations:{readOnlyHint:true}},({draftId})=>callApi(key,'GET','/drafts/'+draftId));
 server.registerTool('create_portfolio_draft',{description:'Créer un brouillon du portefeuille. Clé universelle requise.',inputSchema:{title:z.string().max(draftTitleLimit).optional(),notes:z.string().max(draftNotesLimit).optional()}},body=>callApi(key,'POST','/drafts',body));
 server.registerTool('convert_portfolio_draft',{description:'Convertir un brouillon en projet seulement sur demande. Clé universelle requise, aucun dépôt Git créé.',inputSchema:{draftId:id,expectedRevision:z.number().int().min(1),name:title,description:details.min(1),tasks:z.array(title).max(50).optional()}},({draftId,...body})=>callApi(key,'POST','/drafts/'+draftId+'/convert',body));
-server.registerTool('update_project',{description:'Mettre à jour la description et la prochaine action d’un projet existant.',inputSchema:{projectId:id,expectedRevision:revision, changes:z.strictObject({name:title.optional(),description:details.min(1).optional(),nextAction:details.optional(),links:details.optional()})}},({projectId,changes,expectedRevision})=>call('PATCH','/'+projectId,{...changes,expectedRevision}));
+server.registerTool('update_project',{description:'Mettre à jour la description, la prochaine action ou les consignes par phase d’un projet existant. « Capture exigée » (requireReviewImage) se règle seulement par une personne.',inputSchema:{projectId:id,expectedRevision:revision, changes:z.strictObject({name:title.optional(),description:details.min(1).optional(),nextAction:details.optional(),links:details.optional(),phaseInstructions:phaseInstructions.optional()})}},({projectId,changes,expectedRevision})=>call('PATCH','/'+projectId,{...changes,expectedRevision}));
 const epicData=z.strictObject({name:title,goal:details.optional(),criteria:details.optional(),priority:z.enum(priorities).optional(),stage:z.enum(epicStages).optional().describe('backlog : US gardée pour plus tard, pas encore engagée ; active (défaut) : US engagée.')});
 server.registerTool('create_epic',{description:'Créer un epic (US) pour un projet. stage=backlog pour une US seulement au backlog.',inputSchema:{projectId:id,epic:epicData}},({projectId,epic})=>call('POST','/'+projectId+'/epics',epic));
 server.registerTool('update_epic',{description:'Modifier l’objectif, les critères, la priorité ou l’état (backlog/active) d’un epic. Passer en backlog est refusé tant qu’un ticket engagé n’est pas terminé.',inputSchema:{projectId:id,epicId:id,expectedRevision:revision,changes:epicData.partial()}},({projectId,epicId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/epics/'+epicId,{...changes,expectedRevision}));
@@ -87,10 +90,12 @@ const taskData=z.strictObject({
   name:title,epicId:id.nullable().optional(),description:details.optional(),criteria:details.optional(),evidence:details.optional(),
   nextAction:details.optional(),priority:z.enum(priorities).optional(),status:z.enum(stages).optional().describe('backlog : idée gardée au backlog, pas encore prise en ticket. todo par défaut, sauf dans un epic au backlog.'),
   assignee:short.optional(),version:short.optional(),blocked:z.boolean().optional(),needsDecision:z.boolean().optional(),
+  phaseInstructions:phaseInstructions.optional().describe('Consignes propres à ce ticket, ajoutées à celles du projet. Seules les phases envoyées changent ; un texte vide retire la consigne.'),
 });
-server.registerTool('create_task',{description:'Ajouter une tâche, avec ou sans epic. Utiliser status=backlog pour une idée pas encore prise en ticket.',inputSchema:{projectId:id,task:taskData}},({projectId,task})=>call('POST','/'+projectId+'/tasks',task));
+server.registerTool('create_task',{description:'Ajouter une tâche, avec ou sans epic. Utiliser status=backlog pour une idée pas encore prise en ticket. La réponse contient guidance, la consigne de sa phase. '+followGuidance,inputSchema:{projectId:id,task:taskData}},({projectId,task})=>call('POST','/'+projectId+'/tasks',task));
+server.registerTool('read_task',{description:'Lire un ticket, son épique, ses revues, ses images et guidance : la consigne effective de sa phase actuelle. '+followGuidance,inputSchema:{projectId:id,taskId:id},annotations:{readOnlyHint:true}},({projectId,taskId})=>call('GET','/'+projectId+'/tasks/'+taskId));
 server.registerTool('read_task_history',{description:'Consulter les modifications d’une tâche, leurs auteurs et leur date.',inputSchema:{projectId:id,taskId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,taskId,page})=>call('GET','/'+projectId+'/tasks/'+taskId+'/history?page='+(page??0)));
-server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut et les preuves. Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,expectedRevision:revision,changes:taskData.partial()}},({projectId,taskId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/tasks/'+taskId,{...changes,expectedRevision}));
+server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut, ses consignes et les preuves. La réponse contient guidance, la consigne de la phase où se trouve le ticket après la modification. '+followGuidance+' Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,expectedRevision:revision,changes:taskData.partial()}},({projectId,taskId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/tasks/'+taskId,{...changes,expectedRevision}));
 server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>{const actor=resolveActor();return call('POST','/'+projectId+'/memory',{...entry,author:actor||'Assistant MCP'},actor);});
 server.registerTool('update_memory',{description:'Corriger une note en conservant sa version précédente.',inputSchema:{projectId:id,memoryId:id,expectedRevision:z.number().int().positive(),changes:z.strictObject({kind:z.enum(['decision','finding','blocker']).optional(),title:title.optional(),notes:details.min(1).optional(),source:details.optional()})}},({projectId,memoryId,expectedRevision,changes})=>call('PATCH','/'+projectId+'/memory/'+memoryId,{...changes,expectedRevision}));
 async function sendImage(projectId:string,taskId:string,image:Buffer,name:string){

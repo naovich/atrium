@@ -8,12 +8,27 @@ export const isCommitted = (task: Pick<Task,'status'>) => task.status !== 'backl
 export const epicStages = ['backlog', 'active'] as const;
 export type EpicStage = typeof epicStages[number];
 export const epicStageLabels: Record<EpicStage,string> = { backlog:'Au backlog', active:'Engagé' };
+/** Instructions for the assistant, one optional text per phase. Empty phases are omitted. */
+export type PhaseInstructions = Partial<Record<Stage,string>>;
+export const phaseInstructionMax = 4000;
+/** What an assistant must do in a phase: the project instruction, then the ticket's own one as a complement. */
+export interface PhaseGuidance { stage:Stage; label:string; project:string; task:string; imageRequired:boolean; text:string }
+export function phaseGuidance(project:{phaseInstructions:PhaseInstructions;requireReviewImage:boolean},task:{phaseInstructions:PhaseInstructions;status:Stage},stage:Stage=task.status):PhaseGuidance{
+  const fromProject=project.phaseInstructions[stage]?.trim()??'',fromTask=task.phaseInstructions[stage]?.trim()??'';
+  const imageRequired=stage==='ai_review'&&project.requireReviewImage;
+  const parts=[
+    fromProject&&'Consigne du projet : '+fromProject,
+    fromTask&&'Consigne du ticket : '+fromTask,
+    imageRequired&&'Capture exigée : joins au moins une image au ticket (add_task_image) pendant la revue IA ; le passage à Terminé est refusé sans elle.',
+  ].filter(Boolean);
+  return {stage,label:stageLabels[stage],project:fromProject,task:fromTask,imageRequired,text:parts.join('\n\n')||'Aucune consigne pour cette phase.'};
+}
 export const priorities = ['high', 'normal', 'low'] as const;
 export type Priority = typeof priorities[number];
-export interface Project { revision:string; id:string; name:string; description:string; nextAction:string; links:string; archived:boolean; parentId:string|null }
+export interface Project { revision:string; id:string; name:string; description:string; nextAction:string; links:string; archived:boolean; parentId:string|null; phaseInstructions:PhaseInstructions; requireReviewImage:boolean }
 export interface PortfolioProject extends Project { blockedCount:number; decisionCount:number }
 export interface Epic { revision:string; id:string; projectId:string; name:string; goal:string; criteria:string; priority:Priority; stage:EpicStage; closedAt:string|null; completionEvidence:string }
-export interface Task { revision:string; id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string }
+export interface Task { revision:string; id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string; phaseInstructions:PhaseInstructions }
 export type TaskChangeValue = string | boolean | null;
 export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
 export type TaskAuditSource = 'local' | 'owner_key' | 'assistant' | 'human';
