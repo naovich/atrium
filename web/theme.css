@@ -217,3 +217,10 @@ dialog.image-zoom img { display:block; max-width:100%; max-height:calc(94dvh - 4
 .phase-list { @apply flex flex-col gap-3 text-sm; }
 .phase-list dt { @apply font-semibold; }
 .phase-list dd { @apply text-muted; margin:0; }
+/* AT-213: linked tickets in the ticket form, and the board warning when a waiting ticket starts. */
+.task-links { @apply text-sm; display:grid; gap:.4rem; }
+.task-links > p:first-child { @apply font-semibold; }
+.task-links ul { display:grid; gap:.3rem; }
+.task-links li { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
+.task-links .hint { @apply text-muted text-xs; }
+.notice.warning { color:var(--ui-warning); background:var(--ui-warning-bg); }

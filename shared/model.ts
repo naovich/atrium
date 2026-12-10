@@ -45,7 +45,16 @@ export type MemorySnapshot = Pick<Memory,'kind'|'title'|'notes'|'source'>;
 export interface MemoryRevision { memoryId:string; revision:number; prior:MemorySnapshot; editor:string; source:TaskAuditSource; createdAt:string }
 export interface Memory { id:string; projectId:string; kind:'decision'|'finding'|'blocker'; title:string; notes:string; source:string; author:string; createdAt:string; revision:number }
 export type ProjectRef = Pick<Project,'id'|'name'|'archived'>;
-export interface Workspace { project:Project; originDraftId?:string; parent:ProjectRef|null; children:ProjectRef[]; dependencies:ProjectRef[]; epics:Epic[]; tasks:Task[]; reviews:Review[]; attachments:Attachment[]; memory:Memory[] }
+/** AT-213: taskId cannot be finished before dependsOnId is done. */
+export interface TaskDependency { taskId:string; dependsOnId:string; author:string; source:TaskAuditSource; createdAt:string }
+/** A linked ticket, as read_task shows it. */
+export type TaskLink = Pick<Task,'id'|'code'|'name'|'status'>;
+/** Prerequisites of a task that are not done yet: while there is one, the task is waiting. A backlog prerequisite counts as not done. */
+export function waitingOn<T extends Pick<Task,'id'|'status'>>(task:Pick<Task,'id'>,tasks:readonly T[],links:readonly Pick<TaskDependency,'taskId'|'dependsOnId'>[]):T[]{
+  const prerequisites=new Set(links.filter(l=>l.taskId===task.id).map(l=>l.dependsOnId));
+  return tasks.filter(t=>prerequisites.has(t.id)&&t.status!=='done');
+}
+export interface Workspace { project:Project; originDraftId?:string; parent:ProjectRef|null; children:ProjectRef[]; dependencies:ProjectRef[]; epics:Epic[]; tasks:Task[]; taskDependencies:TaskDependency[]; reviews:Review[]; attachments:Attachment[]; memory:Memory[] }
 
 
 export interface Repository { id:string; projectId:string; provider:RepositoryProvider; name:string; branch:string; private:boolean; lastSyncAt:string|null }
