@@ -2,7 +2,7 @@ import { AgentKeys } from './agent-keys';
 import { AttachmentList, ImagePicker, uploadImages } from './attachments';
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { epicStageLabels, epicStages, isCommitted, priorities, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
+import { epicStageLabels, epicStages, isCommitted, priorities, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type PhaseInstructions, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
 import { draftPath, projectPath, readRoute, type View } from '../shared/navigation';
@@ -23,6 +23,32 @@ function str(data:FormData,key:string){ return String(data.get(key)??'').trim();
 
 function Field({label,name,value,wide,required,kind}:{label:string;name:string;value?:string;wide?:boolean;required?:boolean;kind?:string}){
   return <label className="field">{label}{wide?<textarea name={name} defaultValue={value} required={required} rows={3}/>:<input name={name} defaultValue={value} required={required} type={kind??'text'}/>}</label>;
+}
+const instructionField=(stage:Stage)=>'instruction_'+stage;
+function readInstructions(data:FormData):PhaseInstructions{
+  // Every phase is sent: an emptied field removes that phase's instruction.
+  return Object.fromEntries(stages.map(stage=>[stage,str(data,instructionField(stage))]));
+}
+const instructionCount=(value?:PhaseInstructions)=>stages.filter(stage=>value?.[stage]?.trim()).length;
+function PhaseInstructionFields({value,inherited,intro}:{value?:PhaseInstructions;inherited?:PhaseInstructions;intro:string}){
+  return <details className="phase-instructions" open={instructionCount(value)>0}>
+    <summary>Consignes IA par phase{instructionCount(value)>0&&<> ({instructionCount(value)})</>}</summary>
+    <p className="hint">{intro}</p>
+    {stages.map(stage=><div key={stage}>
+      <Field label={stageLabels[stage]} name={instructionField(stage)} value={value?.[stage]} wide/>
+      {inherited?.[stage]&&<p className="hint preserve">Consigne du projet : {inherited[stage]}</p>}
+    </div>)}
+  </details>;
+}
+function PhaseInstructionsPanel({project}:{project:Project}){
+  const filled=stages.filter(stage=>project.phaseInstructions[stage]);
+  return <section className="panel" aria-labelledby="phase-instructions-title">
+    <h2 id="phase-instructions-title">Consignes IA par phase</h2>
+    {filled.length===0&&!project.requireReviewImage?<p>Aucune consigne. Modifie le projet pour indiquer à l’IA quoi faire à chaque phase des tickets.</p>:<dl className="phase-list">
+      {filled.map(stage=><div key={stage}><dt>{stageLabels[stage]}</dt><dd className="preserve">{project.phaseInstructions[stage]}</dd></div>)}
+    </dl>}
+    {project.requireReviewImage&&<p><span className="badge warning">Capture exigée en revue IA</span></p>}
+  </section>;
 }
 function Select({label,name,value,children}:{label:string;name:string;value?:string;children:ReactNode}){
   return <label className="field">{label}<select name={name} defaultValue={value}>{children}</select></label>;
@@ -67,7 +93,7 @@ function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;r
           <div className="tags"><strong>{event.actorName}</strong>{event.source!=='owner_key'&&<span className="badge">{auditSource[event.source]}</span>}</div>
           <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString('fr-FR')}</time>
           <p>{event.kind==='created'?'Ticket créé':event.kind==='reviewed'?'Revue consignée':event.changes.status?'Statut modifié':event.changes.sortOrder?'Ticket réordonné':'Ticket modifié'}</p>
-          <ul>{Object.entries(event.changes).map(([field,change])=><li key={field}>{auditLabels[field]??field} : {event.kind==='updated'&&<>{display(field,change.before)} → </>}{display(field,change.after)}</li>)}</ul>
+          <ul>{Object.entries(event.changes).map(([field,change])=><li key={field}>{auditLabels[field]??(field.startsWith('phaseInstructions.')?'Consigne IA · '+(stageLabels[field.slice(18) as Stage]??field.slice(18)):field)} : {event.kind==='updated'&&<>{display(field,change.before)} → </>}{display(field,change.after)}</li>)}</ul>
         </li>)}</ol>}
       {(page>0||result?.hasMore)&&<nav aria-label="Pages de l’historique" className="actions">
         {page>0&&<button className="text-button" type="button" onClick={()=>setPage(page-1)}>Plus récent</button>}
@@ -116,6 +142,8 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerK
           <Field label="Description globale" name="description" value={editor.item?.description} wide required/>
           <Field label="Prochaine action" name="nextAction" value={editor.item?.nextAction}/>
           <Field label="Liens utiles" name="links" value={editor.item?.links} wide/>
+          <PhaseInstructionFields value={editor.item?.phaseInstructions} intro="Ce que l’IA doit faire à chaque phase des tickets de ce projet. Elle reçoit la consigne quand elle lit un ticket ou change sa phase."/>
+          <div className="check-row"><label><input type="checkbox" name="requireReviewImage" defaultChecked={editor.item?.requireReviewImage}/> Capture exigée en revue IA (une IA ne peut pas terminer un ticket sans avoir joint une image pendant la revue)</label></div>
           {access?.kind==='owner'&&<Select label="Projet parent" name="parentId" value={editor.item?.parentId??editor.parentId??''}>
             <option value="">Aucun (projet principal)</option>
             {projects.filter(p=>p.id!==editor.item?.id&&(!p.archived||p.id===editor.item?.parentId)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
@@ -154,6 +182,7 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerK
           <Field label="Preuve de validation" name="evidence" value={editor.item?.evidence} wide/>
           <Field label="Commit ou version du livrable" name="version" value={editor.item?.version}/>
           <Field label="Prochaine action" name="nextAction" value={editor.item?.nextAction}/>
+          <PhaseInstructionFields value={editor.item?.phaseInstructions} inherited={workspace?.project.phaseInstructions} intro="Consignes propres à ce ticket. Elles s’ajoutent à celles du projet, rappelées sous chaque phase."/>
           <div className="check-row"><label><input type="checkbox" name="blocked" defaultChecked={editor.item?.blocked}/> Bloquée</label><label><input type="checkbox" name="needsDecision" defaultChecked={editor.item?.needsDecision}/> À valider</label></div>
           {workspace&&<AttachmentList projectId={workspace.project.id} items={taskImages} ownerKey={ownerKey} onDelete={readOnly?undefined:removeImage}/>}
           {!readOnly&&<ImagePicker existing={taskImages.length} label="Ajouter une image"/>}
@@ -406,7 +435,7 @@ function App(){
     const ifCurrent=editor.kind==='project'||editor.kind==='epic'||editor.kind==='task'
       ?editor.item&&{expectedRevision:editor.item.revision}:undefined;
     if(editor.kind==='project'){
-      path='/projects'+(editor.item?'/'+editor.item.id:''); method=editor.item?'PATCH':'POST';body={...f('name','description','nextAction','links'),...(owner?{parentId:str(d,'parentId')||null}:{}),...ifCurrent};
+      path='/projects'+(editor.item?'/'+editor.item.id:''); method=editor.item?'PATCH':'POST';body={...f('name','description','nextAction','links'),phaseInstructions:readInstructions(d),requireReviewImage:d.has('requireReviewImage'),...(owner?{parentId:str(d,'parentId')||null}:{}),...ifCurrent};
     }else if(editor.kind==='epic'){
       path+='/epics'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';body={...f('name','goal','criteria','priority','stage'),...ifCurrent};
     }else if(editor.kind==='epicCompletion'){
@@ -414,7 +443,7 @@ function App(){
       body=editor.item.closedAt?{closed:false,expectedRevision:editor.item.revision}:{closed:true,evidence:str(d,'completionEvidence'),expectedRevision:editor.item.revision};
     }else if(editor.kind==='task'){
       path+='/tasks'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';
-      body={...ifCurrent,...f('name','status','priority','assignee','description','criteria','evidence','version','nextAction'),epicId:str(d,'epicId')||null,blocked:d.has('blocked'),needsDecision:d.has('needsDecision')};
+      body={...ifCurrent,...f('name','status','priority','assignee','description','criteria','evidence','version','nextAction'),epicId:str(d,'epicId')||null,blocked:d.has('blocked'),needsDecision:d.has('needsDecision'),phaseInstructions:readInstructions(d)};
     }else if(editor.kind==='review'){
       path+='/tasks/'+editor.item.id+'/reviews';body={...f('reviewer','verdict','version','notes'),...(access?.kind==='human'?{reviewer:access.name}:{})};
     }else{
@@ -695,6 +724,7 @@ function App(){
         {view==='project'&&workspace&&<>
           {owner&&workspace.originDraftId&&<p><a href={draftPath(workspace.originDraftId)} onClick={follow}>Voir le brouillon d’origine</a></p>}
           <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><UsefulLinks value={workspace.project.links}/></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button><button type="button" className="soft" onClick={()=>void exportProject()}>Exporter en JSON</button></section></div>
+          <PhaseInstructionsPanel project={workspace.project}/>
           <div className="metrics"><section className="panel"><span>Tickets terminés</span><strong>{done} / {committed.length}</strong></section><section className="panel"><span>Bloquées</span><strong>{blocked}</strong></section><section className="panel"><span>Au backlog</span><strong>{backlogCount}</strong></section></div>
           {report&&<section className="panel report"><h2>Compte rendu et reprise</h2><ReportDetails report={report} follow={follow}/></section>}
           <div className="split">

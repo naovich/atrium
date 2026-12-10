@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, customType, index, integer, jsonb, pgEnum, pgSequence, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
-import { epicStages, priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange, type MemorySnapshot } from '../shared/model';
+import { epicStages, priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange, type MemorySnapshot, type PhaseInstructions } from '../shared/model';
 
 import type { ProjectReport } from '../shared/report';
 import type { RepositoryProvider } from '../shared/evidence';
@@ -14,7 +14,9 @@ const time = () => timestamp('created_at', { withTimezone:true }).defaultNow().n
 export const projects = pgTable('projects', {
   id:uuid('id').defaultRandom().primaryKey(), name:text('name').notNull(),
   description:text('description').notNull(), nextAction:text('next_action').default('').notNull(),
-  links:text('links').default('').notNull(), archived:boolean('archived').default(false).notNull(), createdAt:time(),
+  links:text('links').default('').notNull(),
+  phaseInstructions:jsonb('phase_instructions').$type<PhaseInstructions>().default({}).notNull(),
+  requireReviewImage:boolean('require_review_image').default(false).notNull(), archived:boolean('archived').default(false).notNull(), createdAt:time(),
   parentId:uuid('parent_id').references(():AnyPgColumn=>projects.id,{onDelete:'set null'}),
 },t=>[index('projects_parent_idx').on(t.parentId),check('project_parent_not_self',sql`${t.parentId} <> ${t.id}`)]);
 export const projectDependencies = pgTable('project_dependencies',{
@@ -41,6 +43,7 @@ export const tasks = pgTable('tasks', {
   assignee:text('assignee').default('').notNull(), version:text('version').default('').notNull(),
   priority:priority('priority').default('normal').notNull(), status:stage('status').default('todo').notNull(),
   blocked:boolean('blocked').default(false).notNull(), needsDecision:boolean('needs_decision').default(false).notNull(), createdAt:time(),
+  phaseInstructions:jsonb('phase_instructions').$type<PhaseInstructions>().default({}).notNull(),
 }, t=>[index('tasks_project_idx').on(t.projectId),uniqueIndex('tasks_project_code_unique').on(t.projectId,t.code)]);
 export const taskAudit = pgTable('task_audit',{
   id:uuid('id').defaultRandom().primaryKey(), taskId:uuid('task_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),

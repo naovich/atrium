@@ -211,3 +211,9 @@ dialog.image-zoom img { display:block; max-width:100%; max-height:calc(94dvh - 4
 .report-details ul { list-style:disc; padding-inline-start:1.5rem; }
 
 .agent-project-option { display: block; }
+.phase-instructions { @apply flex flex-col gap-3 rounded-control border border-line p-3; }
+.phase-instructions > summary { @apply font-semibold text-sm; }
+.phase-instructions .hint { @apply text-muted text-xs font-normal; margin-top:.25rem; }
+.phase-list { @apply flex flex-col gap-3 text-sm; }
+.phase-list dt { @apply font-semibold; }
+.phase-list dd { @apply text-muted; margin:0; }
