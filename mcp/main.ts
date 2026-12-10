@@ -93,48 +93,75 @@ const taskData=z.strictObject({
   phaseInstructions:phaseInstructions.optional().describe('Consignes propres à ce ticket, ajoutées à celles du projet. Seules les phases envoyées changent ; un texte vide retire la consigne.'),
 });
 server.registerTool('create_task',{description:'Ajouter une tâche, avec ou sans epic. Utiliser status=backlog pour une idée pas encore prise en ticket. La réponse contient guidance, la consigne de sa phase. '+followGuidance,inputSchema:{projectId:id,task:taskData}},({projectId,task})=>call('POST','/'+projectId+'/tasks',task));
-server.registerTool('read_task',{description:'Lire un ticket, son épique, ses revues, ses images, ses liens (dependsOn : tickets dont il dépend ; blocks : tickets qu’il débloque ; waitingOn : prérequis pas encore terminés) et guidance : la consigne effective de sa phase actuelle. '+followGuidance,inputSchema:{projectId:id,taskId:id},annotations:{readOnlyHint:true}},({projectId,taskId})=>call('GET','/'+projectId+'/tasks/'+taskId));
+server.registerTool('read_task',{description:'Lire un ticket, son épique, ses revues (kind : human ou ai ; selfReview : auto-revue), ses images, ses liens (dependsOn : tickets dont il dépend ; blocks : tickets qu’il débloque ; waitingOn : prérequis pas encore terminés) et guidance : la consigne effective de sa phase actuelle. '+followGuidance,inputSchema:{projectId:id,taskId:id},annotations:{readOnlyHint:true}},({projectId,taskId})=>call('GET','/'+projectId+'/tasks/'+taskId));
 const taskRef=z.string().trim().min(1).max(160).describe('Identifiant ou code du ticket (ex. AT-208), dans le même projet.');
 server.registerTool('link_tasks',{description:'Indiquer qu’un ticket dépend d’un autre du même projet : il reste « en attente » et ne peut pas passer à Terminé tant que le prérequis n’est pas terminé. Les boucles sont refusées.',inputSchema:{projectId:id,taskId:taskRef,dependsOn:taskRef},annotations:{idempotentHint:true}},({projectId,taskId,dependsOn})=>call('POST','/'+projectId+'/tasks/'+encodeURIComponent(taskId)+'/dependencies',{dependsOn}));
 server.registerTool('unlink_tasks',{description:'Retirer le lien de dépendance entre un ticket et son prérequis.',inputSchema:{projectId:id,taskId:taskRef,dependsOn:taskRef},annotations:{destructiveHint:true,idempotentHint:true}},({projectId,taskId,dependsOn})=>call('DELETE','/'+projectId+'/tasks/'+encodeURIComponent(taskId)+'/dependencies/'+encodeURIComponent(dependsOn)));
 server.registerTool('read_task_history',{description:'Consulter les modifications d’une tâche, leurs auteurs et leur date.',inputSchema:{projectId:id,taskId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,taskId,page})=>call('GET','/'+projectId+'/tasks/'+taskId+'/history?page='+(page??0)));
-server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut, ses consignes et les preuves. La réponse contient guidance, la consigne de la phase où se trouve le ticket après la modification. '+followGuidance+' Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,expectedRevision:revision,changes:taskData.partial()}},({projectId,taskId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/tasks/'+taskId,{...changes,expectedRevision}));
+server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut, ses consignes et les preuves. La réponse contient guidance, la consigne de la phase où se trouve le ticket après la modification. '+followGuidance+' Pour la revue IA, utiliser record_ai_review ; une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,expectedRevision:revision,changes:taskData.partial()}},({projectId,taskId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/tasks/'+taskId,{...changes,expectedRevision}));
 server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>{const actor=resolveActor();return call('POST','/'+projectId+'/memory',{...entry,author:actor||'Assistant MCP'},actor);});
 server.registerTool('update_memory',{description:'Corriger une note en conservant sa version précédente.',inputSchema:{projectId:id,memoryId:id,expectedRevision:z.number().int().positive(),changes:z.strictObject({kind:z.enum(['decision','finding','blocker']).optional(),title:title.optional(),notes:details.min(1).optional(),source:details.optional()})}},({projectId,memoryId,expectedRevision,changes})=>call('PATCH','/'+projectId+'/memory/'+memoryId,{...changes,expectedRevision}));
-async function sendImage(projectId:string,taskId:string,image:Buffer,name:string){
+async function sendImage(target:string,image:Buffer,name:string){
   try{
     const actorName=resolveActor();
-    const response=await fetch(new URL('/api/projects/'+projectId+'/tasks/'+taskId+'/attachments?name='+encodeURIComponent(name),origin),{
+    const response=await fetch(new URL('/api/projects/'+target+'/attachments?name='+encodeURIComponent(name),origin),{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(30_000),body:new Uint8Array(image),
       headers:{Authorization:'Bearer '+key,'Content-Type':'application/octet-stream',...(actorName?{'X-Atrium-Assistant-Name':encodeURIComponent(actorName)}:{})},
     });
     const data=await response.json().catch(()=>({message:'Réponse API illisible.'}));
-    return {isError:!response.ok,content:[{type:'text' as const,text:JSON.stringify(data,null,2)}]};
+    return {ok:response.ok,data};
   }catch{
-    return {isError:true,content:[{type:'text' as const,text:'API Atrium indisponible.'}]};
+    return {ok:false,data:{message:'API Atrium indisponible.'}};
   }
 }
-server.registerTool('add_task_image',{description:'Joindre une image (PNG, JPEG, WebP ou GIF, 5 Mo max, 10 par ticket) à un ticket. Donner soit le chemin d’un fichier local, soit son contenu en base64. Impossible sur une revue humaine.',inputSchema:{
-  projectId:id,taskId:id,path:z.string().min(1).max(4096).optional().describe('Chemin absolu du fichier image sur la machine du client MCP.'),
+const imageSource={
+  path:z.string().min(1).max(4096).optional().describe('Chemin absolu du fichier image sur la machine du client MCP.'),
   dataBase64:z.string().max(7_200_000).optional().describe('Contenu de l’image en base64, si aucun fichier local.'),
   name:z.string().trim().min(1).max(120).optional().describe('Nom affiché, par défaut le nom du fichier.'),
-}},async ({projectId,taskId,path,dataBase64,name})=>{
-  if(!!path===!!dataBase64)return {isError:true,content:[{type:'text' as const,text:'Indique soit path, soit dataBase64.'}]};
+};
+/** Reads one image from a local path or base64; only real images ever leave this machine. */
+function loadImage({path,dataBase64,name}:{path?:string;dataBase64?:string;name?:string}):{image:Buffer;name:string}|{error:string}{
+  if(!!path===!!dataBase64)return {error:'Indique soit path, soit dataBase64.'};
   let image:Buffer;
   try{
     if(path){
       const stat=statSync(path);
-      if(!stat.isFile()||stat.size>5*1024*1024)return {isError:true,content:[{type:'text' as const,text:'Fichier introuvable ou plus lourd que 5 Mo.'}]};
+      if(!stat.isFile()||stat.size>5*1024*1024)return {error:'Fichier introuvable ou plus lourd que 5 Mo.'};
       image=readFileSync(path);
     }else image=Buffer.from(dataBase64!,'base64');
   }catch{
-    return {isError:true,content:[{type:'text' as const,text:'Fichier illisible.'}]};
+    return {error:'Fichier illisible.'};
   }
-  // Only real images leave this machine: never send another kind of local file.
-  if(!sniffImage(image))return {isError:true,content:[{type:'text' as const,text:'Ce fichier n’est pas une image PNG, JPEG, WebP ou GIF.'}]};
-  return sendImage(projectId,taskId,image,name??(path?basename(path):'image'));
+  if(!sniffImage(image))return {error:'Ce fichier n’est pas une image PNG, JPEG, WebP ou GIF.'};
+  return {image,name:name??(path?basename(path):'image')};
+}
+const textResult=(isError:boolean,data:unknown)=>({isError,content:[{type:'text' as const,text:JSON.stringify(data,null,2)}]});
+server.registerTool('add_task_image',{description:'Joindre une image (PNG, JPEG, WebP ou GIF, 5 Mo max, 10 par ticket) à un ticket. Donner soit le chemin d’un fichier local, soit son contenu en base64. Pour une capture de revue IA, préférer record_ai_review. Impossible sur une revue humaine.',inputSchema:{
+  projectId:id,taskId:id,...imageSource,
+}},async ({projectId,taskId,...source})=>{
+  const loaded=loadImage(source);
+  if('error' in loaded)return textResult(true,{message:loaded.error});
+  const sent=await sendImage(projectId+'/tasks/'+taskId,loaded.image,loaded.name);
+  return textResult(!sent.ok,sent.data);
 });
-server.registerTool('read_image',{description:'Voir une image jointe à un ticket ou à une revue humaine. Les identifiants sont dans attachments de read_project.',inputSchema:{projectId:id,attachmentId:id},annotations:{readOnlyHint:true}},async ({projectId,attachmentId})=>{
+server.registerTool('record_ai_review',{description:'Consigner ta revue IA d’un ticket (distincte de la revue humaine) : verdict, version relue (commit), notes et captures. À utiliser pendant la phase « En revue IA » au lieu d’écrire la revue dans la preuve. Une IA ne passe un ticket En revue IA à Terminé qu’avec une revue IA approuvée de la version actuelle ; « changes » renvoie le ticket En cours. Si tu as réalisé ce ticket, la revue est marquée « Auto-revue ».',inputSchema:{
+  projectId:id,taskId:taskRef,verdict:z.enum(['approved','changes']).describe('approved : conforme aux critères ; changes : corrections demandées.'),
+  version:z.string().trim().min(1).max(250).describe('Version relue, par exemple le commit.'),notes:details.optional().describe('Ce qui a été vérifié, critère par critère, et ce qui reste à corriger.'),
+  images:z.array(z.strictObject(imageSource)).max(10).optional().describe('Captures de la revue (PNG, JPEG, WebP ou GIF, 5 Mo max chacune).'),
+}},async ({projectId,taskId,images,...review})=>{
+  const loaded=(images??[]).map(loadImage);
+  const invalid=loaded.findIndex(l=>'error' in l);
+  if(invalid>=0)return textResult(true,{message:'Image '+(invalid+1)+' : '+(loaded[invalid] as {error:string}).error+' Aucune revue consignée.'});
+  const saved=await call('POST','/'+projectId+'/tasks/'+encodeURIComponent(taskId)+'/reviews',review);
+  if(saved.isError)return saved;
+  const result=JSON.parse(saved.content[0].text),failures:string[]=[],attached:unknown[]=[];
+  for(const l of loaded as {image:Buffer;name:string}[]){
+    const sent=await sendImage(projectId+'/reviews/'+result.id,l.image,l.name);
+    if(sent.ok)attached.push(sent.data);else failures.push(l.name+' : '+((sent.data as {message?:string}).message??'refusée'));
+  }
+  return textResult(failures.length>0,{...result,attachments:attached,...(failures.length?{message:'Revue consignée, mais certaines images n’ont pas été jointes. '+failures.join(' · ')}:{})});
+});
+server.registerTool('read_image',{description:'Voir une image jointe à un ticket ou à une revue (humaine ou IA). Les identifiants sont dans attachments de read_project.',inputSchema:{projectId:id,attachmentId:id},annotations:{readOnlyHint:true}},async ({projectId,attachmentId})=>{
   try{
     const actorName=resolveActor();
     const response=await fetch(new URL('/api/projects/'+projectId+'/attachments/'+attachmentId,origin),{
@@ -151,7 +178,7 @@ server.registerTool('read_image',{description:'Voir une image jointe à un ticke
     return {isError:true,content:[{type:'text' as const,text:'API Atrium indisponible.'}]};
   }
 });
-server.registerTool('delete_task_image',{description:'Retirer une image jointe à un ticket (pas celles d’une revue humaine).',inputSchema:{projectId:id,attachmentId:id}},({projectId,attachmentId})=>call('DELETE','/'+projectId+'/attachments/'+attachmentId));
+server.registerTool('delete_task_image',{description:'Retirer une image jointe à un ticket ou à ta propre revue IA (jamais celles d’une revue humaine).',inputSchema:{projectId:id,attachmentId:id}},({projectId,attachmentId})=>call('DELETE','/'+projectId+'/attachments/'+attachmentId));
 server.registerTool('read_memory_history',{description:'Consulter les versions précédentes et les auteurs des corrections.',inputSchema:{projectId:id,memoryId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,memoryId,page})=>call('GET','/'+projectId+'/memory/'+memoryId+'/history?page='+(page??0)));
 }
 if(intake){

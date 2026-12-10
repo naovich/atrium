@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, customType, index, integer, jsonb, pgEnum, pgSequence, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
-import { epicStages, priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange, type MemorySnapshot, type PhaseInstructions } from '../shared/model';
+import { epicStages, priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange, type MemorySnapshot, type PhaseInstructions, type ReviewKind } from '../shared/model';
 
 import type { ProjectReport } from '../shared/report';
 import type { RepositoryProvider } from '../shared/evidence';
@@ -63,7 +63,11 @@ export const reviews = pgTable('reviews', {
   id:uuid('id').defaultRandom().primaryKey(), taskId:uuid('task_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),
   reviewer:text('reviewer').notNull(), verdict:verdict('verdict').notNull(), version:text('version').notNull(),
   notes:text('notes').default('').notNull(), createdAt:time(),
-}, t=>[index('reviews_task_idx').on(t.taskId)]);
+  /** AT-232: who reviewed. `human` reviews keep the human badge; `ai` reviews are recorded by an assistant under its own name. */
+  kind:text('kind').$type<ReviewKind>().default('human').notNull(),
+  /** AI review recorded by the assistant that carried the ticket in its last cycle. */
+  selfReview:boolean('self_review').default(false).notNull(),
+}, t=>[index('reviews_task_idx').on(t.taskId),check('reviews_kind_valid',sql`${t.kind} in ('human','ai')`)]);
 const bytea=customType<{data:Buffer;driverData:Buffer|Uint8Array}>({
   dataType(){return 'bytea';},
   fromDriver(value){return Buffer.from(value);},

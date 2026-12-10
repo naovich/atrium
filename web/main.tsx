@@ -2,7 +2,7 @@ import { AgentKeys } from './agent-keys';
 import { AttachmentList, ImagePicker, uploadImages } from './attachments';
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { epicStageLabels, epicStages, isCommitted, priorities, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type PhaseInstructions, type Task, type TaskAuditEvent, type TaskChangeValue, type TaskDependency, type Workspace, waitingOn } from '../shared/model';
+import { epicStageLabels, epicStages, isCommitted, priorities, reviewKindLabels, type ReviewKind, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type PhaseInstructions, type Task, type TaskAuditEvent, type TaskChangeValue, type TaskDependency, type Workspace, waitingOn } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
 import { boardColumn } from '../shared/board';
@@ -87,13 +87,21 @@ function TaskDependencies({task,workspace,readOnly,link}:{task:Task;workspace:Wo
 }
 function PriorityField({value}:{value?:string}){ return <Select label="Priorité" name="priority" value={value??'normal'}>{priorities.map(p=><option key={p} value={p}>{pLabels[p]}</option>)}</Select>; }
 function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
-  const review = workspace.reviews.find(r=>r.taskId===task.id);
+  // Only a human review fills this badge: an AI review has its own (AT-232).
+  const review = workspace.reviews.find(r=>r.taskId===task.id&&r.kind==='human');
   if(!review) return <span className="badge">Non relu par un humain</span>;
   if(review.version!==task.version) return <span className="badge warning">Revue sur une version précédente</span>;
   return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Relu par':'Changements demandés par'} {review.reviewer}</span>;
 }
+function AiReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
+  const review = workspace.reviews.find(r=>r.taskId===task.id&&r.kind==='ai');
+  if(!review) return null;
+  const self=review.selfReview?' (auto-revue)':'';
+  if(task.version&&review.version!==task.version) return <span className="badge warning">Revue IA sur une version précédente</span>;
+  return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Revue IA approuvée':'Revue IA : changements'}{self}</span>;
+}
 type HistoryPage={entries:TaskAuditEvent[];hasMore:boolean};
-const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',dependsOn:'Dépend de',blocks:'Débloque',reviewer:'Relecteur déclaré',verdict:'Avis',image:'Image',reviewImage:'Image de revue'};
+const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',dependsOn:'Dépend de',blocks:'Débloque',reviewer:'Relecteur',verdict:'Avis',reviewKind:'Type de revue',selfReview:'Auto-revue',image:'Image',reviewImage:'Image de revue'};
 const auditSource={local:'Local',owner_key:'Clé propriétaire',assistant:'IA',human:'Humain'};
 function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;revision:Workspace;epics:Epic[]}){
   const [open,setOpen]=useState(false),[page,setPage]=useState(0),[result,setResult]=useState<HistoryPage|null>(null),[error,setError]=useState('');
@@ -114,6 +122,7 @@ function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;r
     if(field==='status')return stageLabels[value as Stage]??value;
     if(field==='priority')return pLabels[value as keyof typeof pLabels]??value;
     if(field==='verdict')return value==='approved'?'Validée':'Changements demandés';
+    if(field==='reviewKind')return reviewKindLabels[value as ReviewKind]??value;
     if(field==='epicId')return epics.find(e=>e.id===value)?.name??'Épique indisponible';
     return value;
   }
@@ -124,7 +133,7 @@ function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;r
         <ol>{result.entries.map(event=><li key={event.id}>
           <div className="tags"><strong>{event.actorName}</strong>{event.source!=='owner_key'&&<span className="badge">{auditSource[event.source]}</span>}</div>
           <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString('fr-FR')}</time>
-          <p>{event.kind==='created'?'Ticket créé':event.kind==='reviewed'?'Revue consignée':event.changes.status?'Statut modifié':event.changes.sortOrder?'Ticket réordonné':'Ticket modifié'}</p>
+          <p>{event.kind==='created'?'Ticket créé':event.kind==='reviewed'?(event.changes.reviewKind?.after==='ai'?'Revue IA consignée':'Revue humaine consignée'):event.changes.status?'Statut modifié':event.changes.sortOrder?'Ticket réordonné':'Ticket modifié'}</p>
           <ul>{Object.entries(event.changes).map(([field,change])=><li key={field}>{auditLabels[field]??(field.startsWith('phaseInstructions.')?'Consigne IA · '+(stageLabels[field.slice(18) as Stage]??field.slice(18)):field)} : {event.kind==='updated'&&<>{display(field,change.before)} → </>}{display(field,change.after)}</li>)}</ul>
         </li>)}</ol>}
       {(page>0||result?.hasMore)&&<nav aria-label="Pages de l’historique" className="actions">
@@ -690,7 +699,7 @@ function App(){
       <TaskCode code={t.code}/>
       <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{taskCaption(t.name,t.code)}</button>
       {t.nextAction&&<p>{t.nextAction}</p>}
-      <div className="tags">{t.status==='backlog'&&<span className="badge">Backlog</span>}{t.blocked&&<span className="badge warning">Bloquée</span>}{t.status!=='done'&&(()=>{const open=waitingOn(t,workspace.tasks,workspace.taskDependencies);return open.length>0&&<span className="badge warning">En attente de {open.map(p=>p.code).join(', ')}</span>;})()}{t.status!=='done'&&(()=>{const n=unblocks(t,workspace).length;return n>0&&<span className="badge">Débloque {n} ticket{n>1?'s':''}</span>;})()}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}{(()=>{const n=workspace.attachments.filter(a=>a.taskId===t.id&&!a.reviewId).length;return n>0&&<span className="badge">{n} image{n>1?'s':''}</span>;})()}</div>
+      <div className="tags">{t.status==='backlog'&&<span className="badge">Backlog</span>}{t.blocked&&<span className="badge warning">Bloquée</span>}{t.status!=='done'&&(()=>{const open=waitingOn(t,workspace.tasks,workspace.taskDependencies);return open.length>0&&<span className="badge warning">En attente de {open.map(p=>p.code).join(', ')}</span>;})()}{t.status!=='done'&&(()=>{const n=unblocks(t,workspace).length;return n>0&&<span className="badge">Débloque {n} ticket{n>1?'s':''}</span>;})()}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}<AiReviewBadge task={t} workspace={workspace}/>{(()=>{const n=workspace.attachments.filter(a=>a.taskId===t.id&&!a.reviewId).length;return n>0&&<span className="badge">{n} image{n>1?'s':''}</span>;})()}</div>
       <footer><span>{t.assignee||pLabels[t.priority]}</span>{canReview&&<button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button>}</footer>
       {view==='board'&&writable&&<label className="field">Déplacer vers<select aria-label={'Déplacer '+t.name} value={t.status} disabled={movingTask!==null} onChange={e=>void moveTask(t,e.target.value as Stage)}>
         {stages.map(stage=><option key={stage} value={stage}>{stageLabels[stage]}</option>)}
@@ -705,7 +714,7 @@ function App(){
           onClick={()=>{if(order.next)void reorder(t,order.next,'down');}}>↓ Descendre</button>
       </div>}
       <TaskHistory task={t} revision={workspace} epics={workspace.epics} ownerKey={key}/>
-      {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><div key={r.id}><p>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>
+      {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><div key={r.id}><div className="tags"><span className={'badge'+(r.kind==='ai'?' review':'')}>{reviewKindLabels[r.kind]}</span>{r.selfReview&&<span className="badge warning">Auto-revue</span>}</div><p>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>
         <AttachmentList projectId={workspace.project.id} items={workspace.attachments.filter(a=>a.reviewId===r.id)} ownerKey={key} label="Captures de la revue"/></div>)}</details>}
     </article>;
   }

@@ -1,7 +1,7 @@
 import { BadRequestException, Body, CanActivate, ConflictException, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Query, Req, SetMetadata, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { managedAgentKeys } from './agent-keys';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { stageLabels, epicStages, phaseGuidance, waitingOn, type PhaseGuidance, type TaskLink, phaseInstructionMax, priorities, stages, type PhaseInstructions, type Stage, type TaskChange, type TaskAuditSource } from '../shared/model';
 import { importedTaskCode } from '../shared/task-code';
@@ -73,7 +73,7 @@ const taskInput = z.strictObject({
 const taskPatch=taskInput.partial().extend({expectedStatus:z.enum(stages).optional(),expectedRevision:revisionInput.optional()});
 const revisionPatch={expectedRevision:revisionInput.optional()};
 const historyPage=z.coerce.number().int().min(0).max(1000).default(0);
-const reviewInput = z.strictObject({ reviewer:title, verdict:z.enum(['approved','changes']), version:short.min(1), notes:details.optional() });
+const reviewInput = z.strictObject({ reviewer:title.optional(), verdict:z.enum(['approved','changes']), version:short.min(1), notes:details.optional() });
 const memoryInput = z.strictObject({ kind:z.enum(['decision','finding','blocker']), title, notes:details.min(1), source:details.optional(), author:title });
 const memoryPatch = memoryInput.omit({author:true}).partial().extend({expectedRevision:z.number().int().positive()});
 function parse<T>(schema:z.ZodType<T>, input:unknown):T {
@@ -174,7 +174,7 @@ export class AccessGuard implements CanActivate {
     const assistantAdmin=!human&&user.role==='admin';
     if(projectId&&user.role!=='admin'&&!user.projectIds.includes(projectId)) throw new NotFoundException('Projet introuvable.');
     if(req.method!=='GET'&&(
-      (human?!Reflect.getMetadata(HUMAN_EDIT,ctx.getHandler()):Reflect.getMetadata(HUMAN_ONLY,ctx.getHandler())||ctx.getHandler().name==='review')||
+      (human?!Reflect.getMetadata(HUMAN_EDIT,ctx.getHandler()):Reflect.getMetadata(HUMAN_ONLY,ctx.getHandler()))||
       (!assistantAdmin&&(user.role!=='editor'||!projectId))
     )) throw new ForbiddenException('Cette action n’est pas autorisée pour ce compte.');
     req.actor={kind:human?'human':'assistant',name:assistantAdmin?declaredAssistantName(req.headers[assistantNameHeader]):user.name,projectIds:user.projectIds,role:user.role};
@@ -253,12 +253,12 @@ export class AtriumController {
     const guidance=phaseGuidance(project,current??{status:'ai_review',phaseInstructions:{}},'ai_review');
     const reminder=guidance.project||guidance.task?' Consigne de la revue IA : '+[guidance.project,guidance.task].filter(Boolean).join(' '):'';
     if(!current||current.status!=='ai_review')
-      throw new BadRequestException('Ce projet exige une capture en revue IA : passe d’abord le ticket En revue IA, joins une image, puis termine-le.'+reminder);
+      throw new BadRequestException('Ce projet exige une capture en revue IA : passe d’abord le ticket En revue IA, joins une image au ticket ou à ta revue IA, puis termine-le.'+reminder);
     // Compared in SQL to keep the microsecond precision; a ticket without a logged entry (before the journal) accepts any image.
     const entered=sql`(select max(${taskAudit.createdAt}) from ${taskAudit} where ${taskAudit.taskId} = ${current.id} and ${taskAudit.changes}->'status'->>'after' = 'ai_review')`;
     const [image]=await tx.select({id:attachments.id}).from(attachments)
-      .where(and(eq(attachments.taskId,current.id),isNull(attachments.reviewId),sql`${attachments.createdAt} >= coalesce(${entered}, '-infinity'::timestamptz)`)).limit(1);
-    if(!image)throw new BadRequestException('Ce projet exige une capture en revue IA : joins au moins une image au ticket depuis son passage En revue IA avant de le terminer.'+reminder);
+      .where(and(eq(attachments.taskId,current.id),or(isNull(attachments.reviewId),inArray(attachments.reviewId,tx.select({id:reviews.id}).from(reviews).where(eq(reviews.kind,'ai')))),sql`${attachments.createdAt} >= coalesce(${entered}, '-infinity'::timestamptz)`)).limit(1);
+    if(!image)throw new BadRequestException('Ce projet exige une capture en revue IA : joins au moins une image au ticket ou à ta revue IA depuis son passage En revue IA avant de le terminer.'+reminder);
   }
   private owner(req:AtriumRequest){
     if(!managesPortfolio(req.actor))throw new ForbiddenException('Droit de gestion du portefeuille requis.');
@@ -490,6 +490,7 @@ export class AtriumController {
         if(open.length)throw new BadRequestException('Termine d’abord '+open.map(t=>t.code).join(', ')+' : ce ticket en dépend.');
       }
       await this.checkReviewImage(tx,project,req.actor,current,data.status);
+      await this.checkAiReview(tx,req.actor,current,data);
       const movingEpic=data.epicId!==undefined&&data.epicId!==current.epicId;
       const [saved]=await tx.update(tasks).set({...data,...(movingEpic?{sortOrder:sql`nextval('task_order_seq')`}:{})}).where(where).returning();
       await this.reopenEpicFor(tx,id,saved.epicId,saved.status);
@@ -599,17 +600,52 @@ export class AtriumController {
       .orderBy(desc(taskAudit.createdAt),desc(taskAudit.id)).limit(size+1).offset(page*size);
     return {entries:entries.slice(0,size),hasMore:entries.length>size};
   }
+  /** People record a human review; an assistant records an AI review under its own name (AT-232), never a human one. */
   @HumanEdit()
   @Post(':projectId/tasks/:taskId/reviews') async review(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest) {
-    await this.loadTask(id,taskId);
+    const projectId=parse(uuid,id),ref=parse(taskRef,taskId),data=parse(reviewInput,body),actor=req.actor;
+    if(actor.kind==='owner'&&!data.reviewer)throw new BadRequestException('reviewer: indique le nom du relecteur.');
+    await this.loadProject(projectId);
     return (await this.db).transaction(async tx=>{
-      const data=parse(reviewInput,body);
-      const [saved]=await tx.insert(reviews).values({...data,reviewer:req.actor.kind==='human'?req.actor.name:data.reviewer,taskId}).returning();
-      await tx.insert(taskAudit).values({taskId,kind:'reviewed',...auditFields(req.actor),changes:{
-        reviewer:{before:null,after:saved.reviewer},verdict:{before:null,after:saved.verdict},version:{before:null,after:saved.version},
+      const found=await this.findTask(tx,projectId,ref);
+      const [current]=await tx.select().from(tasks).where(eq(tasks.id,found.id)).for('update');
+      const kind=actor.kind==='assistant'?'ai' as const:'human' as const;
+      const reviewer=actor.kind==='owner'?data.reviewer!:actor.name;
+      const selfReview=kind==='ai'&&(await this.cycleActors(tx,current.id)).includes(reviewer);
+      const [saved]=await tx.insert(reviews).values({...data,reviewer,kind,selfReview,taskId:current.id}).returning();
+      await tx.insert(taskAudit).values({taskId:current.id,kind:'reviewed',...auditFields(actor),changes:{
+        reviewKind:{before:null,after:kind},reviewer:{before:null,after:saved.reviewer},verdict:{before:null,after:saved.verdict},version:{before:null,after:saved.version},
+        ...(selfReview?{selfReview:{before:null,after:true}}:{}),
       }});
-      return saved;
+      // Changes requested during the AI review send the ticket back to work, with the review in its history.
+      if(kind==='ai'&&saved.verdict==='changes'&&current.status==='ai_review'){
+        const [moved]=await tx.update(tasks).set({status:'doing'}).where(eq(tasks.id,current.id)).returning();
+        await tx.insert(taskAudit).values({taskId:moved.id,kind:'updated',...auditFields(actor),changes:{status:{before:current.status,after:moved.status}}});
+        await this.alerts.recordTask(tx,moved,current);
+        return {...saved,taskStatus:moved.status};
+      }
+      return {...saved,taskStatus:current.status};
     });
+  }
+  /** Names of who moved the ticket to En cours or En revue IA since it last entered En cours: they carried this cycle. */
+  private async cycleActors(tx:ProjectTransaction,taskId:string){
+    const started=sql`(select max(${taskAudit.createdAt}) from ${taskAudit} where ${taskAudit.taskId} = ${taskId} and ${taskAudit.changes}->'status'->>'after' = 'doing')`;
+    const rows=await tx.selectDistinct({name:taskAudit.actorName}).from(taskAudit).where(and(eq(taskAudit.taskId,taskId),
+      sql`${taskAudit.changes}->'status'->>'after' in ('doing','ai_review')`,sql`${taskAudit.createdAt} >= coalesce(${started}, '-infinity'::timestamptz)`));
+    return rows.map(r=>r.name);
+  }
+  /** AT-232: an assistant ends a ticket under AI review only with an approved AI review of the current version, recorded during this review. */
+  private async checkAiReview(tx:ProjectTransaction,actor:Actor,current:typeof tasks.$inferSelect,next:{status?:Stage;version?:string}){
+    if(actor.kind!=='assistant'||next.status!=='done'||current.status!=='ai_review')return;
+    const version=next.version??current.version;
+    const entered=sql`(select max(${taskAudit.createdAt}) from ${taskAudit} where ${taskAudit.taskId} = ${current.id} and ${taskAudit.changes}->'status'->>'after' = 'ai_review')`;
+    const [latest]=await tx.select({verdict:reviews.verdict,version:reviews.version}).from(reviews)
+      .where(and(eq(reviews.taskId,current.id),eq(reviews.kind,'ai'),sql`${reviews.createdAt} >= coalesce(${entered}, '-infinity'::timestamptz)`))
+      .orderBy(desc(reviews.createdAt)).limit(1);
+    const what=version?'la version '+version:'la version actuelle';
+    if(!latest)throw new BadRequestException('Pour terminer un ticket En revue IA, consigne d’abord une revue IA approuvée de '+what+' (record_ai_review), pas seulement une preuve.');
+    if(latest.verdict!=='approved')throw new BadRequestException('La dernière revue IA demande des changements : corrige, puis consigne une nouvelle revue IA approuvée avant de terminer.');
+    if(version&&latest.version!==version)throw new BadRequestException('La revue IA approuvée porte sur la version '+latest.version+' et le ticket est en '+version+' : relis la version actuelle avant de terminer.');
   }
   @HumanEdit()
   @Post(':projectId/memory') async saveMemory(@Param('projectId') id:string,@Body() body:unknown,@Req() req:AtriumRequest) {

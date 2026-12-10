@@ -133,7 +133,10 @@ test('HTTPS owner session and live scoped assistant key lifecycle',async({browse
     expect((await stranger.request.patch(taskPath,{headers:otherAi,data:{status:'doing',expectedRevision:sharedTask.revision}})).status()).toBe(200);
     const history=await stranger.request.get(taskPath+'/history',{headers:alix});
     expect((await history.json()).entries.map((entry:{actorName:string;source:string})=>[entry.actorName,entry.source])).toEqual([['Étoile IA','assistant'],['Alix','assistant']]);
-    expect((await stranger.request.post(taskPath+'/reviews',{headers:otherAi,data:{reviewer:'Humain',verdict:'approved',version:'test'}})).status()).toBe(403);
+    // AT-232 : une IA consigne une revue IA sous son nom, jamais une revue humaine ; elle a mené le ticket, d'où l'auto-revue.
+    const aiReview=await stranger.request.post(taskPath+'/reviews',{headers:otherAi,data:{reviewer:'Humain',verdict:'approved',version:'test'}});
+    expect(aiReview.status()).toBe(201);
+    expect(await aiReview.json()).toMatchObject({kind:'ai',reviewer:'Étoile IA',selfReview:true});
     expect((await stranger.request.patch('/api/projects/'+createdProject.id,{headers:alix,data:{archived:true,expectedRevision:createdProject.revision}})).status()).toBe(200);
     page.once('dialog',dialog=>void dialog.accept());
     await page.getByRole('button',{name:'Révoquer'}).click();

@@ -71,6 +71,8 @@ test('consignes par phase : écriture par l’IA, consigne renvoyée et capture 
   expect((await request.post(path+'/tasks',{headers:agent,data:{name:'Raccourci',criteria:'c',evidence:'e',status:'done'}})).status()).toBe(400);
   const image=await request.post(path+'/tasks/'+task.id+'/attachments?name=menu.png',{headers:{...agent,'Content-Type':'image/png'},data:png});
   expect(image.status()).toBe(201);
+  // AT-232 : l'IA termine depuis la revue IA avec une revue IA approuvée.
+  expect((await request.post(path+'/tasks/'+task.id+'/reviews',{headers:agent,data:{verdict:'approved',version:'v1'}})).status()).toBe(201);
   const done=await patchTask(request,agent,task.id,{status:'done'});
   expect(done.status()).toBe(200);
   expect((await done.json()).guidance).toMatchObject({stage:'done',imageRequired:false});
