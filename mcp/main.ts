@@ -1,10 +1,12 @@
 import 'dotenv/config';
 import { readFileSync, statSync } from 'fs';
+import { basename } from 'path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { epicStages, priorities, stages } from '../shared/model';
 import { draftNotesLimit,draftTitleLimit } from '../shared/drafts';
+import { sniffImage } from '../shared/image';
 
 const origin=new URL(process.env.ATRIUM_API_ORIGIN??'http://127.0.0.1:3000');
 if (origin.username || origin.password || origin.pathname!=='/' || origin.search || origin.hash ||
@@ -62,7 +64,7 @@ async function callApi(token:string,method:string,path:string,body?:unknown,acto
 if(key){
 const call=(method:string,path:string,body?:unknown,actor?:string)=>callApi(key,method,'/projects'+path,body,actor);
 server.registerTool('list_projects',{description:'Lister les projets accessibles à cet assistant.',inputSchema:{},annotations:{readOnlyHint:true}},()=>call('GET',''));
-server.registerTool('read_project',{description:'Lire la description, le backlog, la mémoire et les revues d’un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId));
+server.registerTool('read_project',{description:'Lire la description, le backlog, la mémoire, les revues et la liste des images jointes (attachments) d’un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId));
 server.registerTool('read_alerts',{description:'Consulter les alertes et les préférences de surveillance d’un projet autorisé.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/alerts'));
 server.registerTool('read_git_activity',{description:'Lire les dépôts et les derniers événements GitHub importés pour un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/github'));
 server.registerTool('project_report',{description:'Lister les réalisations, blocages, décisions attendues et preuves récentes.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/report'));
@@ -91,6 +93,57 @@ server.registerTool('read_task_history',{description:'Consulter les modification
 server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut et les preuves. Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,expectedRevision:revision,changes:taskData.partial()}},({projectId,taskId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/tasks/'+taskId,{...changes,expectedRevision}));
 server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>{const actor=resolveActor();return call('POST','/'+projectId+'/memory',{...entry,author:actor||'Assistant MCP'},actor);});
 server.registerTool('update_memory',{description:'Corriger une note en conservant sa version précédente.',inputSchema:{projectId:id,memoryId:id,expectedRevision:z.number().int().positive(),changes:z.strictObject({kind:z.enum(['decision','finding','blocker']).optional(),title:title.optional(),notes:details.min(1).optional(),source:details.optional()})}},({projectId,memoryId,expectedRevision,changes})=>call('PATCH','/'+projectId+'/memory/'+memoryId,{...changes,expectedRevision}));
+async function sendImage(projectId:string,taskId:string,image:Buffer,name:string){
+  try{
+    const actorName=resolveActor();
+    const response=await fetch(new URL('/api/projects/'+projectId+'/tasks/'+taskId+'/attachments?name='+encodeURIComponent(name),origin),{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(30_000),body:new Uint8Array(image),
+      headers:{Authorization:'Bearer '+key,'Content-Type':'application/octet-stream',...(actorName?{'X-Atrium-Assistant-Name':encodeURIComponent(actorName)}:{})},
+    });
+    const data=await response.json().catch(()=>({message:'Réponse API illisible.'}));
+    return {isError:!response.ok,content:[{type:'text' as const,text:JSON.stringify(data,null,2)}]};
+  }catch{
+    return {isError:true,content:[{type:'text' as const,text:'API Atrium indisponible.'}]};
+  }
+}
+server.registerTool('add_task_image',{description:'Joindre une image (PNG, JPEG, WebP ou GIF, 5 Mo max, 10 par ticket) à un ticket. Donner soit le chemin d’un fichier local, soit son contenu en base64. Impossible sur une revue humaine.',inputSchema:{
+  projectId:id,taskId:id,path:z.string().min(1).max(4096).optional().describe('Chemin absolu du fichier image sur la machine du client MCP.'),
+  dataBase64:z.string().max(7_200_000).optional().describe('Contenu de l’image en base64, si aucun fichier local.'),
+  name:z.string().trim().min(1).max(120).optional().describe('Nom affiché, par défaut le nom du fichier.'),
+}},async ({projectId,taskId,path,dataBase64,name})=>{
+  if(!!path===!!dataBase64)return {isError:true,content:[{type:'text' as const,text:'Indique soit path, soit dataBase64.'}]};
+  let image:Buffer;
+  try{
+    if(path){
+      const stat=statSync(path);
+      if(!stat.isFile()||stat.size>5*1024*1024)return {isError:true,content:[{type:'text' as const,text:'Fichier introuvable ou plus lourd que 5 Mo.'}]};
+      image=readFileSync(path);
+    }else image=Buffer.from(dataBase64!,'base64');
+  }catch{
+    return {isError:true,content:[{type:'text' as const,text:'Fichier illisible.'}]};
+  }
+  // Only real images leave this machine: never send another kind of local file.
+  if(!sniffImage(image))return {isError:true,content:[{type:'text' as const,text:'Ce fichier n’est pas une image PNG, JPEG, WebP ou GIF.'}]};
+  return sendImage(projectId,taskId,image,name??(path?basename(path):'image'));
+});
+server.registerTool('read_image',{description:'Voir une image jointe à un ticket ou à une revue humaine. Les identifiants sont dans attachments de read_project.',inputSchema:{projectId:id,attachmentId:id},annotations:{readOnlyHint:true}},async ({projectId,attachmentId})=>{
+  try{
+    const actorName=resolveActor();
+    const response=await fetch(new URL('/api/projects/'+projectId+'/attachments/'+attachmentId,origin),{
+      redirect:'error',signal:AbortSignal.timeout(30_000),
+      headers:{Authorization:'Bearer '+key,...(actorName?{'X-Atrium-Assistant-Name':encodeURIComponent(actorName)}:{})},
+    });
+    if(!response.ok){
+      const data=await response.json().catch(()=>({message:'Réponse API illisible.'}));
+      return {isError:true,content:[{type:'text' as const,text:JSON.stringify(data,null,2)}]};
+    }
+    const mimeType=response.headers.get('content-type')?.split(';')[0]??'image/png';
+    return {content:[{type:'image' as const,data:Buffer.from(await response.arrayBuffer()).toString('base64'),mimeType}]};
+  }catch{
+    return {isError:true,content:[{type:'text' as const,text:'API Atrium indisponible.'}]};
+  }
+});
+server.registerTool('delete_task_image',{description:'Retirer une image jointe à un ticket (pas celles d’une revue humaine).',inputSchema:{projectId:id,attachmentId:id}},({projectId,attachmentId})=>call('DELETE','/'+projectId+'/attachments/'+attachmentId));
 server.registerTool('read_memory_history',{description:'Consulter les versions précédentes et les auteurs des corrections.',inputSchema:{projectId:id,memoryId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,memoryId,page})=>call('GET','/'+projectId+'/memory/'+memoryId+'/history?page='+(page??0)));
 }
 if(intake){

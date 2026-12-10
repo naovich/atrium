@@ -1,11 +1,11 @@
 import { BadRequestException, Body, CanActivate, ConflictException, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Query, Req, SetMetadata, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { managedAgentKeys } from './agent-keys';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { epicStages, priorities, stages, type TaskChange, type TaskAuditSource } from '../shared/model';
 import { importedTaskCode } from '../shared/task-code';
-import { epics, memoryRevisions, projectDependencies, projectDrafts, projectMemory, projects, reviews, savedReports, taskAudit, tasks } from './schema';
+import { attachments, epics, memoryRevisions, projectDependencies, projectDrafts, projectMemory, projects, reviews, savedReports, taskAudit, tasks } from './schema';
 import { makeProjectReport } from './project-report';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
@@ -50,6 +50,9 @@ const credentials = z.array(z.strictObject({
 export type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant'|'human';name:string;projectIds:string[];role:'reader'|'editor'|'admin'};
 const HUMAN_EDIT=Symbol('atrium:human-editor');
 export const HumanEdit=()=>SetMetadata(HUMAN_EDIT,true);
+const HUMAN_ONLY=Symbol('atrium:human-only');
+/** Writes reserved to people (owner or named human accounts): assistants are refused. */
+export const HumanOnly=()=>SetMetadata(HUMAN_ONLY,true);
 const assistantNameHeader='x-atrium-assistant-name';
 function declaredAssistantName(value:LocalHeaders[string]){
   const error=()=>new BadRequestException('Nom IA requis dans X-Atrium-Assistant-Name (encodé pour une URL).');
@@ -124,7 +127,7 @@ export class AccessGuard implements CanActivate {
     const assistantAdmin=!human&&user.role==='admin';
     if(projectId&&user.role!=='admin'&&!user.projectIds.includes(projectId)) throw new NotFoundException('Projet introuvable.');
     if(req.method!=='GET'&&(
-      (human?!Reflect.getMetadata(HUMAN_EDIT,ctx.getHandler()):ctx.getHandler().name==='review')||
+      (human?!Reflect.getMetadata(HUMAN_EDIT,ctx.getHandler()):Reflect.getMetadata(HUMAN_ONLY,ctx.getHandler())||ctx.getHandler().name==='review')||
       (!assistantAdmin&&(user.role!=='editor'||!projectId))
     )) throw new ForbiddenException('Cette action n’est pas autorisée pour ce compte.');
     req.actor={kind:human?'human':'assistant',name:assistantAdmin?declaredAssistantName(req.headers[assistantNameHeader]):user.name,projectIds:user.projectIds,role:user.role};
@@ -269,9 +272,11 @@ export class AtriumController {
         .where(and(eq(projectDependencies.projectId,id),visible)).orderBy(asc(projects.name)),
     ]);
     const reviewRows=taskRows.length ? await db.select().from(reviews).where(inArray(reviews.taskId,taskRows.map(t=>t.id))).orderBy(desc(reviews.createdAt)) : [];
+    const {data:_data,...attachmentFields}=getTableColumns(attachments);
+    const attachmentRows=taskRows.length ? await db.select(attachmentFields).from(attachments).where(inArray(attachments.taskId,taskRows.map(t=>t.id))).orderBy(asc(attachments.createdAt),asc(attachments.id)) : [];
     const [origin]=managesPortfolio(req.actor)?await (await this.db).select({id:projectDrafts.id}).from(projectDrafts)
       .where(eq(projectDrafts.projectId,project.id)).limit(1):[];
-    return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), reviews:reviewRows, memory };
+    return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), reviews:reviewRows, attachments:attachmentRows, memory };
   }
   @Get(':projectId/report') async report(@Param('projectId') id:string,@Req() req:AtriumRequest) {
     const workspace=await this.read(id,req),db=await this.db;
