@@ -170,3 +170,36 @@ test('fiche : la revue IA a son badge et son étiquette, le badge humain reste v
   await card.getByText('Historique des actions').click();
   await expect(card.getByText('Revue IA consignée')).toBeVisible();
 });
+
+test('AT-233 : une IA ne termine jamais un ticket sans revue IA approuvée, quelle que soit la phase',async ({request})=>{
+  // Création directement terminée : refusée pour une IA, acceptée pour une personne.
+  const direct=await request.post(path+'/tasks',{headers:agent,data:{name:'Raccourci IA',criteria:'c',evidence:'e',status:'done'}});
+  expect(direct.status()).toBe(400);
+  expect((await direct.json()).message).toContain('record_ai_review');
+  expect((await request.post(path+'/tasks',{headers:human,data:{name:'Raccourci humain',criteria:'c',evidence:'e',status:'done'}})).status()).toBe(201);
+
+  // Depuis À faire et depuis En cours, sans revue : refusé.
+  const task=await create(request,'Terminer depuis En cours');
+  const fromTodo=await patch(request,agent,task.id,{status:'done'});
+  expect(fromTodo.status()).toBe(400);
+  expect((await fromTodo.json()).message).toContain('record_ai_review');
+  await patch(request,agent,task.id,{status:'doing'});
+  expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(400);
+
+  // Revue approuvée d'une autre version : refusée ; de la version actuelle : acceptée depuis En cours.
+  await review(request,agent,task.id,{verdict:'approved',version:'v0'});
+  expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(400);
+  await review(request,agent,task.id,{verdict:'approved',version:'v1'});
+  expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(200);
+
+  // Une revue d'un cycle précédent ne compte plus après un retour En cours.
+  await patch(request,human,task.id,{status:'doing'});
+  expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(400);
+  await review(request,agent,task.id,{verdict:'approved',version:'v1'});
+  expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(200);
+
+  // Une personne termine toujours sans revue, depuis En cours.
+  const byHand=await create(request,'Terminé à la main depuis En cours');
+  await patch(request,human,byHand.id,{status:'doing'});
+  expect((await patch(request,human,byHand.id,{status:'done'})).status()).toBe(200);
+});

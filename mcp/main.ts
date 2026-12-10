@@ -144,7 +144,7 @@ server.registerTool('add_task_image',{description:'Joindre une image (PNG, JPEG,
   const sent=await sendImage(projectId+'/tasks/'+taskId,loaded.image,loaded.name);
   return textResult(!sent.ok,sent.data);
 });
-server.registerTool('record_ai_review',{description:'Consigner ta revue IA d’un ticket (distincte de la revue humaine) : verdict, version relue (commit), notes et captures. À utiliser pendant la phase « En revue IA » au lieu d’écrire la revue dans la preuve. Une IA ne passe un ticket En revue IA à Terminé qu’avec une revue IA approuvée de la version actuelle ; « changes » renvoie le ticket En cours. Si tu as réalisé ce ticket, la revue est marquée « Auto-revue ».',inputSchema:{
+server.registerTool('record_ai_review',{description:'Consigner ta revue IA d’un ticket (distincte de la revue humaine) : verdict, version relue (commit), notes et captures. À utiliser pendant la phase « En revue IA » au lieu d’écrire la revue dans la preuve. Une IA ne termine un ticket, quelle que soit sa phase, qu’avec une revue IA approuvée de la version actuelle ; « changes » renvoie le ticket En cours. Si tu as réalisé ce ticket, la revue est marquée « Auto-revue ».',inputSchema:{
   projectId:id,taskId:taskRef,verdict:z.enum(['approved','changes']).describe('approved : conforme aux critères ; changes : corrections demandées.'),
   version:z.string().trim().min(1).max(250).describe('Version relue, par exemple le commit.'),notes:details.optional().describe('Ce qui a été vérifié, critère par critère, et ce qui reste à corriger.'),
   images:z.array(z.strictObject(imageSource)).max(10).optional().describe('Captures de la revue (PNG, JPEG, WebP ou GIF, 5 Mo max chacune).'),
