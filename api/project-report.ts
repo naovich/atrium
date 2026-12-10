@@ -31,10 +31,10 @@ export function makeProjectReport(
   return {
     id:project.id,project:project.name,description:project.description,nextAction:project.nextAction,parent,children,dependencies,lastActivity,
     completed:ordered.filter(t=>t.status==='done').map(brief),
-    blocked:ordered.filter(t=>t.status!=='done'&&t.blocked).map(brief),
+    blocked:ordered.filter(t=>t.status!=='done'&&t.status!=='backlog'&&t.blocked).map(brief),
     needsDecision:ordered.filter(t=>t.status!=='done'&&t.needsDecision).map(brief),
     inProgress:ordered.filter(t=>t.status==='doing'||t.status==='ai_review').map(brief),
-    upcoming:tasks.filter(t=>t.status!=='done'&&!t.blocked&&!t.needsDecision&&(t.nextAction||t.status==='todo'))
+    upcoming:tasks.filter(t=>t.status!=='done'&&t.status!=='backlog'&&!t.blocked&&!t.needsDecision&&(t.nextAction||t.status==='todo'))
       .sort((a,b)=>({high:0,normal:1,low:2})[a.priority]-({high:0,normal:1,low:2})[b.priority]).map(brief),
     decisions:memory.filter(m=>m.kind==='decision').map(asNote),
     notes:memory.slice(0,5).map(asNote),

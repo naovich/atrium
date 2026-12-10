@@ -195,9 +195,9 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
       const rows=scope.length?await tx.select().from(tasks).where(inArray(tasks.projectId,scope.map(p=>p.id))):[];
       const report:ReportSnapshot={generatedAt:now.toISOString(),projects:scope.map(p=>{
         const found=rows.filter(t=>t.projectId===p.id),open=found.filter(t=>t.status!=='done');
-        return {id:p.id,name:p.name,nextAction:p.nextAction,todo:open.filter(t=>t.status==='todo').length,
-          active:open.filter(t=>t.status!=='todo').length,completed:found.length-open.length,
-          blocked:open.filter(t=>t.blocked).map(t=>t.code+' · '+t.name).slice(0,20),
+        return {id:p.id,name:p.name,nextAction:p.nextAction,backlog:open.filter(t=>t.status==='backlog').length,todo:open.filter(t=>t.status==='todo').length,
+          active:open.filter(t=>t.status!=='todo'&&t.status!=='backlog').length,completed:found.length-open.length,
+          blocked:open.filter(t=>t.blocked&&t.status!=='backlog').map(t=>t.code+' · '+t.name).slice(0,20),
           decisions:open.filter(t=>t.needsDecision).map(t=>t.code+' · '+t.name).slice(0,20)};
       })};
       const duration=config.frequency==='daily'?day:day*7;

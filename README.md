@@ -8,6 +8,7 @@ Atrium centralise le suivi des projets, leur backlog et leur mémoire. Le but : 
 
 - **Portefeuille et fiche projet** : chaque projet a une description globale (objectif, public, raison d’être et périmètre), une prochaine action et des liens utiles. Un projet peut exister sans dépôt ou être lié à un ou plusieurs dépôts.
 - **Backlog par epics** : les epics regroupent les tâches par objectif. Le backlog sert à organiser et prioriser ; le tableau montre l’avancement des mêmes tâches.
+- **Backlog** : une tâche en statut backlog est une idée gardée pour plus tard, pas encore prise en ticket ; un epic (US) entier peut aussi être « au backlog ». Ces éléments restent hors du tableau (sauf sur demande), des comptes de tickets et des comptes rendus ; ils ne bloquent pas la clôture d’un epic. Prendre une tâche en ticket engage son epic.
 - **Tâches et revues** : à faire → en cours → en revue IA → terminé si les critères de fin sont remplis. La revue humaine est facultative et suivie séparément : auteur, date, remarques et, s’il existe, commit relu. Sans Git, les preuves peuvent aussi être des documents, liens ou comptes rendus.
 - **Mémoire par projet** : conserver les décisions et leurs raisons, les pistes déjà essayées, les blocages et le contexte de reprise dans PostgreSQL.
 - **Intégration GitHub facultative** : ajouter à l’activité les commits, pull requests et résultats CI. L’absence de Git ne désactive aucune des fonctions de suivi.
@@ -84,7 +85,7 @@ printf 'header = "Authorization: Bearer %s"\n' "${ATRIUM_MCP_TOKEN:?Clé IA manq
 | Modifier un ticket | `PATCH /api/projects/<projectId>/tasks/<taskId>` |
 | Relire son historique | `GET /api/projects/<projectId>/tasks/<taskId>/history?page=0` |
 
-Les écritures JSON utilisent `Content-Type: application/json`. Pour modifier un ticket, passer sa dernière `revision` dans `expectedRevision`, et ne changer que les champs demandés. Par exemple : `{"status":"doing","expectedRevision":"<revision relue>","nextAction":"Vérifier le parcours mobile"}`. Les valeurs de statut de l’API sont `todo`, `doing`, `ai_review` et `done` ; la revue humaine est suivie séparément. Relire le ticket après l’écriture. Un `401` demande de vérifier le jeton, un `400` avec la clé universelle demande notamment de vérifier le nom IA, un `403` le rôle ou l’action autorisée, un `404` l’identifiant **ou** le périmètre, et un `409` de relire la fiche avant de modifier de nouveau.
+Les écritures JSON utilisent `Content-Type: application/json`. Pour modifier un ticket, passer sa dernière `revision` dans `expectedRevision`, et ne changer que les champs demandés. Par exemple : `{"status":"doing","expectedRevision":"<revision relue>","nextAction":"Vérifier le parcours mobile"}`. Les valeurs de statut de l’API sont `backlog`, `todo`, `doing`, `ai_review` et `done` (`todo` par défaut, `backlog` par défaut dans un epic au backlog) ; un epic a un `stage` `backlog` ou `active` ; la revue humaine est suivie séparément. Relire le ticket après l’écriture. Un `401` demande de vérifier le jeton, un `400` avec la clé universelle demande notamment de vérifier le nom IA, un `403` le rôle ou l’action autorisée, un `404` l’identifiant **ou** le périmètre, et un `409` de relire la fiche avant de modifier de nouveau.
 
 ### 3. Guider un nouvel assistant
 
