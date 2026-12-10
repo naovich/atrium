@@ -168,3 +168,51 @@ test('pont MCP : ajouter puis lire une image de ticket',async ()=>{
     expect(neither.isError).toBe(true);
   }finally{await client.close();}
 });
+
+test('coller plusieurs captures à la suite et joindre plusieurs fichiers d’un coup',async ({page})=>{
+  await page.goto('/');
+  await page.getByLabel('Clé d’accès').fill('atrium-pilot-test-key-not-production');
+  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  await page.getByRole('button',{name:/Ajouter un projet/}).click();
+  await page.getByLabel('Nom du projet').fill('Captures multiples');
+  await page.getByLabel('Description globale').fill('Collages successifs.');
+  await page.getByRole('button',{name:'Enregistrer'}).click();
+  await page.getByRole('link',{name:'Tâches',exact:true}).click();
+  await page.getByRole('button',{name:/Nouvelle tâche/}).click();
+  await page.getByLabel('Titre de la tâche').fill('Plusieurs captures');
+  const paste=(count:number)=>page.evaluate(async count=>{
+    const transfer=new DataTransfer();
+    for(let i=0;i<count;i++){
+      const canvas=document.createElement('canvas');canvas.width=300+i;canvas.height=200;
+      canvas.getContext('2d')!.fillRect(0,0,10*(i+1),10);
+      transfer.items.add(new File([await new Promise<Blob>(r=>canvas.toBlob(b=>r(b!),'image/png'))],'image.png',{type:'image/png'}));
+    }
+    document.activeElement!.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true}));
+  },count);
+  const pending=page.getByRole('list',{name:'Images à envoyer'}).getByRole('img');
+  await page.getByLabel('Description').focus();
+  await paste(1);
+  await expect(pending).toHaveCount(1);
+  await paste(2);
+  await paste(1);
+  await expect(pending).toHaveCount(4);
+  const chooser=page.waitForEvent('filechooser');
+  await page.getByRole('button',{name:'Ajouter une image'}).click();
+  const file=await chooser;
+  expect(file.isMultiple()).toBe(true);
+  await file.setFiles([{name:'a.png',mimeType:'image/png',buffer:png},{name:'b.png',mimeType:'image/png',buffer:png}]);
+  await expect(pending).toHaveCount(6);
+  await page.getByRole('button',{name:'Retirer l’image a.png'}).click();
+  await expect(pending).toHaveCount(5);
+  await page.getByRole('button',{name:'Enregistrer'}).click();
+  const card=page.getByRole('article',{name:'Plusieurs captures'});
+  await expect(card.getByText('5 images')).toBeVisible();
+  await card.getByRole('button',{name:'Plusieurs captures'}).click();
+  await expect(page.getByRole('region',{name:'Images jointes'}).getByRole('button',{name:/^Agrandir /})).toHaveCount(5);
+  // Un collage de plus s'ajoute aux images déjà enregistrées.
+  await page.getByLabel('Description').focus();
+  await paste(1);
+  await expect(pending).toHaveCount(1);
+  await page.getByRole('button',{name:'Enregistrer'}).click();
+  await expect(card.getByText('6 images')).toBeVisible();
+});

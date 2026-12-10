@@ -111,8 +111,16 @@ export function ImagePicker({existing=0,label='Ajouter des images'}:{existing?:n
     if(!store.current||typeof DataTransfer==='undefined')return;
     const transfer=new DataTransfer();files.forEach(f=>transfer.items.add(f));store.current.files=transfer.files;
   },[files]);
-  async function add(list:File[]){
+  // Successive pastes or drops are queued, so each one sees the images already added.
+  const count=useRef(0),queue=useRef(Promise.resolve());
+  count.current=files.length;
+  function add(list:File[]){
+    queue.current=queue.current.then(()=>addNow(list));
+    return queue.current;
+  }
+  async function addNow(list:File[]){
     if(!list.length)return;
+    const room=attachmentMaxCount-existing-count.current;
     const problems:string[]=[];
     const images=list.filter(f=>{if(accepted(f.type))return true;problems.push((f.name||'fichier')+' : seuls PNG, JPEG, WebP et GIF sont acceptés.');return false;});
     if(images.length>room)problems.push(`${attachmentMaxCount} images maximum : ${images.length-Math.max(0,room)} image(s) ignorée(s).`);
@@ -124,16 +132,18 @@ export function ImagePicker({existing=0,label='Ajouter des images'}:{existing?:n
       else ready.push(prepared.name?prepared:new File([prepared],'capture.'+prepared.type.split('/')[1],{type:prepared.type}));
     }
     setPreparing(false);setMessage(problems.join(' '));
-    if(ready.length)setFiles(current=>[...current,...ready]);
+    if(ready.length){count.current+=ready.length;setFiles(current=>[...current,...ready]);}
   }
   useEffect(()=>{
     const form=zone.current?.closest('form');
     if(!form)return;
     const onPaste=(e:ClipboardEvent)=>{
-      const pasted=[...(e.clipboardData?.files??[])].filter(f=>f.type.startsWith('image/'));
+      // Some browsers expose a copied capture only as a clipboard item, not in files.
+      const items=[...(e.clipboardData?.items??[])].filter(item=>item.kind==='file').map(item=>item.getAsFile()).filter((f):f is File=>!!f);
+      const pasted=(items.length?items:[...(e.clipboardData?.files??[])]).filter(f=>f.type.startsWith('image/'));
       if(!pasted.length)return;
       e.preventDefault();
-      void add(pasted.map((f,i)=>f.name&&f.name!=='image.png'?f:new File([f],`capture-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}${pasted.length>1?'-'+(i+1):''}.${f.type.split('/')[1]}`,{type:f.type})));
+      void add(pasted.map((f,i)=>f.name&&f.name!=='image.png'?f:new File([f],`capture-${new Date().toISOString().slice(0,23).replace(/[:T.]/g,'-')}${pasted.length>1?'-'+(i+1):''}.${f.type.split('/')[1]}`,{type:f.type})));
     };
     // Accept a file dropped anywhere on the form, so a near miss never makes the browser leave the page.
     const hasFiles=(e:DragEvent|globalThis.DragEvent)=>[...(e.dataTransfer?.types??[])].includes('Files');
