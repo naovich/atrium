@@ -21,6 +21,7 @@ function WorkList({title,rows,follow}:{title:string;rows:ReportTask[];follow:Fol
   return <section><h3>{title} ({rows.length})</h3>{rows.length?<ul>{rows.map(t=><li key={t.id}>
     <a href={t.href} onClick={follow}><code>{t.code}</code> {taskCaption(t.title,t.code)}</a>
     {t.proof&&<p className="preserve">Preuve : <References text={t.proof}/></p>}
+    {t.waitingOn?.length?<p>En attente de {t.waitingOn.join(', ')}</p>:null}
     {t.nextAction&&<p>Prochaine étape : {t.nextAction}</p>}
   </li>)}</ul>:<p>Aucun élément.</p>}</section>;
 }
@@ -32,6 +33,7 @@ export function ReportDetails({report,follow}:{report:ProjectReport;follow:Follo
       <dt>Prochaine étape</dt><dd>{report.nextAction|| (first?<a href={first.href} onClick={follow}>{first.nextAction||first.title}</a>:'Non renseignée.')}</dd></dl>
     <WorkList title="Résultats validés" rows={report.completed} follow={follow}/>
     <WorkList title="Bloqué" rows={report.blocked} follow={follow}/>
+    {report.waiting&&<WorkList title="En attente d’un autre ticket" rows={report.waiting} follow={follow}/>}
     <WorkList title="Décision attendue" rows={report.needsDecision} follow={follow}/>
     <WorkList title="En cours ou en revue" rows={report.inProgress} follow={follow}/>
     <details><summary>À venir ({report.upcoming.length})</summary><WorkList title="Prochaines tâches" rows={report.upcoming} follow={follow}/></details>

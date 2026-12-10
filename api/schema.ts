@@ -45,6 +45,13 @@ export const tasks = pgTable('tasks', {
   blocked:boolean('blocked').default(false).notNull(), needsDecision:boolean('needs_decision').default(false).notNull(), createdAt:time(),
   phaseInstructions:jsonb('phase_instructions').$type<PhaseInstructions>().default({}).notNull(),
 }, t=>[index('tasks_project_idx').on(t.projectId),uniqueIndex('tasks_project_code_unique').on(t.projectId,t.code)]);
+/** AT-213: a task waits on each prerequisite until that one is done. Both tasks belong to the same project (checked by the API). */
+export const taskDependencies = pgTable('task_dependencies',{
+  taskId:uuid('task_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),
+  dependsOnId:uuid('depends_on_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),
+  author:text('author').notNull(), source:text('source').$type<TaskAuditSource>().notNull(), createdAt:time(),
+},t=>[primaryKey({columns:[t.taskId,t.dependsOnId]}),index('task_dependencies_depends_on_idx').on(t.dependsOnId),
+  check('task_dependency_not_self',sql`${t.taskId} <> ${t.dependsOnId}`)]);
 export const taskAudit = pgTable('task_audit',{
   id:uuid('id').defaultRandom().primaryKey(), taskId:uuid('task_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),
   actorName:text('actor_name').notNull(), source:text('source').$type<TaskAuditSource>().notNull(),

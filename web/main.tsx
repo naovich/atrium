@@ -2,7 +2,7 @@ import { AgentKeys } from './agent-keys';
 import { AttachmentList, ImagePicker, uploadImages } from './attachments';
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { epicStageLabels, epicStages, isCommitted, priorities, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type PhaseInstructions, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
+import { epicStageLabels, epicStages, isCommitted, priorities, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type PhaseInstructions, type Task, type TaskAuditEvent, type TaskChangeValue, type TaskDependency, type Workspace, waitingOn } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
 import { draftPath, projectPath, readRoute, type View } from '../shared/navigation';
@@ -54,10 +54,43 @@ function Select({label,name,value,children}:{label:string;name:string;value?:str
   return <label className="field">{label}<select name={name} defaultValue={value}>{children}</select></label>;
 }
 // AT-212: in « À faire », the most urgent tickets come first; equal priorities keep the backlog order.
-function boardColumn(tasks:Task[],stage:Stage){
+// AT-213: tickets that can start now come before those waiting on an unfinished prerequisite.
+function boardColumn(tasks:Task[],stage:Stage,all:Task[]=tasks,links:TaskDependency[]=[]){
   const column=tasks.filter(t=>t.status===stage);
   if(stage!=='todo')return column;
-  return column.sort((a,b)=>priorities.indexOf(a.priority)-priorities.indexOf(b.priority)||a.sortOrder-b.sortOrder||(a.id<b.id?-1:a.id>b.id?1:0));
+  const waiting=new Set(column.filter(t=>waitingOn(t,all,links).length).map(t=>t.id));
+  return column.sort((a,b)=>Number(waiting.has(a.id))-Number(waiting.has(b.id))||priorities.indexOf(a.priority)-priorities.indexOf(b.priority)||a.sortOrder-b.sortOrder||(a.id<b.id?-1:a.id>b.id?1:0));
+}
+/** Tickets still waiting for this one: not done themselves, linked to it as a prerequisite. */
+const unblocks=(task:Task,workspace:Workspace)=>{
+  const dependents=new Set(workspace.taskDependencies.filter(l=>l.dependsOnId===task.id).map(l=>l.taskId));
+  return workspace.tasks.filter(t=>dependents.has(t.id)&&t.status!=='done');
+};
+function TaskDependencies({task,workspace,readOnly,link}:{task:Task;workspace:Workspace;readOnly:boolean;link:(task:Task,dependsOn:string,method:'POST'|'DELETE')=>Promise<void>}){
+  const [choice,setChoice]=useState(''),[working,setWorking]=useState(false);
+  const prerequisites=new Set(workspace.taskDependencies.filter(l=>l.taskId===task.id).map(l=>l.dependsOnId));
+  const dependsOn=workspace.tasks.filter(t=>prerequisites.has(t.id));
+  const blocks=unblocks(task,workspace);
+  const candidates=workspace.tasks.filter(t=>t.id!==task.id&&!prerequisites.has(t.id));
+  async function run(dependsOn:string,method:'POST'|'DELETE'){
+    setWorking(true);
+    try{await link(task,dependsOn,method);if(method==='POST')setChoice('');}finally{setWorking(false);}
+  }
+  return <section className="task-links" aria-label="Tickets liés">
+    <p>Dépend de</p>
+    {dependsOn.length?<ul>{dependsOn.map(t=><li key={t.id}>
+      <code>{t.code}</code> {taskCaption(t.name,t.code)} <span className={'badge'+(t.status==='done'?' success':' warning')}>{stageLabels[t.status]}</span>
+      {!readOnly&&<button type="button" className="text-button" disabled={working} aria-label={'Retirer le prérequis '+t.code} onClick={()=>void run(t.id,'DELETE')}>Retirer</button>}
+    </li>)}</ul>:<p className="hint">Aucun prérequis : ce ticket peut se faire seul.</p>}
+    {!readOnly&&<div className="actions">
+      <label className="field">Ajouter un prérequis<select aria-label="Prérequis à ajouter" value={choice} onChange={e=>setChoice(e.target.value)}>
+        <option value="">Choisir un ticket…</option>
+        {candidates.map(t=><option key={t.id} value={t.id}>{t.code} · {taskCaption(t.name,t.code)}</option>)}
+      </select></label>
+      <button type="button" className="soft" disabled={!choice||working} onClick={()=>void run(choice,'POST')}>Lier</button>
+    </div>}
+    {blocks.length>0&&<p>Débloque : {blocks.map(t=>t.code).join(', ')}</p>}
+  </section>;
 }
 function PriorityField({value}:{value?:string}){ return <Select label="Priorité" name="priority" value={value??'normal'}>{priorities.map(p=><option key={p} value={p}>{pLabels[p]}</option>)}</Select>; }
 function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
@@ -67,7 +100,7 @@ function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
   return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Relu par':'Changements demandés par'} {review.reviewer}</span>;
 }
 type HistoryPage={entries:TaskAuditEvent[];hasMore:boolean};
-const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',reviewer:'Relecteur déclaré',verdict:'Avis',image:'Image',reviewImage:'Image de revue'};
+const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',dependsOn:'Dépend de',blocks:'Débloque',reviewer:'Relecteur déclaré',verdict:'Avis',image:'Image',reviewImage:'Image de revue'};
 const auditSource={local:'Local',owner_key:'Clé propriétaire',assistant:'IA',human:'Humain'};
 function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;revision:Workspace;epics:Epic[]}){
   const [open,setOpen]=useState(false),[page,setPage]=useState(0),[result,setResult]=useState<HistoryPage|null>(null),[error,setError]=useState('');
@@ -124,7 +157,7 @@ function TaskCode({code}:{code:string}){
     {notice&&<span className="task-code-notice" role="status">{notice}</span>}
   </div>;
 }
-function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerKey,removeImage}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean;access:Access|null;ownerKey:string;removeImage:(item:Attachment)=>Promise<void>}){
+function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerKey,removeImage,link}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean;access:Access|null;ownerKey:string;removeImage:(item:Attachment)=>Promise<void>;link:(task:Task,dependsOn:string,method:'POST'|'DELETE')=>Promise<void>}){
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     const dialog=ref.current;
@@ -189,6 +222,7 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerK
           <Field label="Commit ou version du livrable" name="version" value={editor.item?.version}/>
           <Field label="Prochaine action" name="nextAction" value={editor.item?.nextAction}/>
           <PhaseInstructionFields value={editor.item?.phaseInstructions} inherited={workspace?.project.phaseInstructions} intro="Consignes propres à ce ticket. Elles s’ajoutent à celles du projet, rappelées sous chaque phase."/>
+          {workspace&&editor.item&&<TaskDependencies task={editor.item} workspace={workspace} readOnly={readOnly} link={link}/>}
           <div className="check-row"><label><input type="checkbox" name="blocked" defaultChecked={editor.item?.blocked}/> Bloquée</label><label><input type="checkbox" name="needsDecision" defaultChecked={editor.item?.needsDecision}/> À valider</label></div>
           {workspace&&<AttachmentList projectId={workspace.project.id} items={taskImages} ownerKey={ownerKey} onDelete={readOnly?undefined:removeImage}/>}
           {!readOnly&&<ImagePicker existing={taskImages.length} label="Ajouter une image"/>}
@@ -267,6 +301,7 @@ function App(){
   const confirmDraftLeave=()=>!draftDirty.current||window.confirm('Le brouillon contient des modifications non enregistrées. Quitter sans les conserver ?');
 
   const workspace=loadedWorkspace?.project.id===projectId?loadedWorkspace:null;
+  const [boardNotice,setBoardNotice]=useState('');
   const [error,setError]=useState(''),[editError,setEditError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false);
   const [search,setSearch]=useState(''),[portfolioFilter,setPortfolioFilter]=useState<PortfolioFilter>('all'),[epicFilter,setEpicFilter]=useState('all'), [theme,setTheme]=useState(()=>localStorage.getItem('atrium-theme')==='light'?'light':'dark');
   const [alerts,setAlerts]=useState<AlertFeed|null>(null),[alertError,setAlertError]=useState(''),[alertBusy,setAlertBusy]=useState(false),[alertNotice,setAlertNotice]=useState('');
@@ -433,6 +468,16 @@ function App(){
       if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);
     }catch(e){setEditError((e as Error).message);}
   }
+  async function linkTask(task:Task,dependsOn:string,method:'POST'|'DELETE'){
+    if(!workspace)return;
+    const id=workspace.project.id,path='/projects/'+id+'/tasks/'+task.id+'/dependencies';
+    setEditError('');
+    try{
+      await api(method==='POST'?path:path+'/'+dependsOn,method,method==='POST'?{dependsOn}:undefined);
+      const fresh=await api<Workspace>('/projects/'+id);
+      if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);
+    }catch(e){setEditError((e as Error).message);}
+  }
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); if(!editor||busy||!writable)return;
     const d=new FormData(e.currentTarget); const f=(...keys:string[])=>Object.fromEntries(keys.map(k=>[k,str(d,k)]));
@@ -595,9 +640,10 @@ function App(){
   async function moveTask(task:Task,status:Stage){
     if(!workspace||task.status===status||movingTask)return;
     const id=workspace.project.id, path='/projects/'+id;
-    setMovingTask(task.id);setError('');setReport(null);
+    setMovingTask(task.id);setError('');setBoardNotice('');setReport(null);
     try{
-      const changed=await api<Task>(path+'/tasks/'+task.id,'PATCH',{status,expectedStatus:task.status,expectedRevision:task.revision});
+      const changed=await api<Task&{waitingOn?:{code:string}[]}>(path+'/tasks/'+task.id,'PATCH',{status,expectedStatus:task.status,expectedRevision:task.revision});
+      if(changed.status==='doing'&&changed.waitingOn?.length)setBoardNotice(task.code+' est en cours alors qu’il attend encore '+changed.waitingOn.map(p=>p.code).join(', ')+'. Il ne pourra pas passer à Terminé avant.');
       setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===changed.id?changed:t)}:current);
       if(isCommitted(changed)&&changed.status!=='done'&&workspace.epics.some(e=>e.id===changed.epicId&&(e.closedAt||e.stage==='backlog'))){
         const refreshed=await api<Workspace>(path);
@@ -649,7 +695,7 @@ function App(){
       <TaskCode code={t.code}/>
       <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{taskCaption(t.name,t.code)}</button>
       {t.nextAction&&<p>{t.nextAction}</p>}
-      <div className="tags">{t.status==='backlog'&&<span className="badge">Backlog</span>}{t.blocked&&<span className="badge warning">Bloquée</span>}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}{(()=>{const n=workspace.attachments.filter(a=>a.taskId===t.id&&!a.reviewId).length;return n>0&&<span className="badge">{n} image{n>1?'s':''}</span>;})()}</div>
+      <div className="tags">{t.status==='backlog'&&<span className="badge">Backlog</span>}{t.blocked&&<span className="badge warning">Bloquée</span>}{t.status!=='done'&&(()=>{const open=waitingOn(t,workspace.tasks,workspace.taskDependencies);return open.length>0&&<span className="badge warning">En attente de {open.map(p=>p.code).join(', ')}</span>;})()}{t.status!=='done'&&(()=>{const n=unblocks(t,workspace).length;return n>0&&<span className="badge">Débloque {n} ticket{n>1?'s':''}</span>;})()}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}{(()=>{const n=workspace.attachments.filter(a=>a.taskId===t.id&&!a.reviewId).length;return n>0&&<span className="badge">{n} image{n>1?'s':''}</span>;})()}</div>
       <footer><span>{t.assignee||pLabels[t.priority]}</span>{canReview&&<button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button>}</footer>
       {view==='board'&&writable&&<label className="field">Déplacer vers<select aria-label={'Déplacer '+t.name} value={t.status} disabled={movingTask!==null} onChange={e=>void moveTask(t,e.target.value as Stage)}>
         {stages.map(stage=><option key={stage} value={stage}>{stageLabels[stage]}</option>)}
@@ -703,7 +749,7 @@ function App(){
         {projectId&&<a href={workspace?.parent?projectPath(workspace.parent.id):'/'} onClick={follow} className="text-button project-back"><span aria-hidden="true">←</span> {workspace?.parent?'Retour à '+workspace.parent.name:'Retour aux projets'}</a>}
         <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name||'Fiche projet':viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
         {view==='portfolio'?(owner&&<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>):view==='project'?(writable&&<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>):view==='backlog'?(writable&&<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>):view==='board'?(writable&&<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>):view==='memory'?(writable&&<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>):null}</header>
-        {error&&<p className="notice failure" role="alert">{error}</p>}{loading&&<p role="status">Chargement…</p>}
+        {error&&<p className="notice failure" role="alert">{error}</p>}{boardNotice&&workspace&&<p className="notice warning" role="status">{boardNotice}</p>}{loading&&<p role="status">Chargement…</p>}
         {view==='portfolio'&&<>
           {production&&owner&&<AgentKeys api={api} projects={projects}/>}
           {githubConnection()}
@@ -774,7 +820,7 @@ function App(){
             data-mobile-hidden={stageFilter!=='all'&&stageFilter!==s}
             onDragOver={e=>{if(draggedTask.current){e.preventDefault();e.dataTransfer.dropEffect='move';setDropTarget(s);}}}
             onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setDropTarget(current=>current===s?null:current);}}
-            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{boardColumn(relevant,s).map(t=>drawTask(t))}
+            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{boardColumn(relevant,s,workspace.tasks,workspace.taskDependencies).map(t=>drawTask(t))}
             {stageFilter===s&&!relevant.some(t=>t.status===s)&&<p className="empty mobile-board-empty" role="status">Aucun ticket avec ces filtres.</p>}
           </section>)}</div>
         </>}
@@ -836,7 +882,7 @@ function App(){
         </section>}
       </>}
     </main>
-    {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy} access={access} ownerKey={key} removeImage={removeImage}/>}
+    {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy} access={access} ownerKey={key} removeImage={removeImage} link={linkTask}/>}
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

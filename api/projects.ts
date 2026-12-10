@@ -3,9 +3,9 @@ import { managedAgentKeys } from './agent-keys';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { epicStages, phaseGuidance, phaseInstructionMax, priorities, stages, type PhaseInstructions, type Stage, type TaskChange, type TaskAuditSource } from '../shared/model';
+import { stageLabels, epicStages, phaseGuidance, waitingOn, type PhaseGuidance, type TaskLink, phaseInstructionMax, priorities, stages, type PhaseInstructions, type Stage, type TaskChange, type TaskAuditSource } from '../shared/model';
 import { importedTaskCode } from '../shared/task-code';
-import { attachments, epics, memoryRevisions, projectDependencies, projectDrafts, projectMemory, projects, reviews, savedReports, taskAudit, tasks } from './schema';
+import { attachments, epics, memoryRevisions, projectDependencies, projectDrafts, projectMemory, projects, reviews, savedReports, taskAudit, taskDependencies, tasks } from './schema';
 import { makeProjectReport } from './project-report';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
@@ -33,6 +33,31 @@ const sameInstructions=(a:PhaseInstructions,b:PhaseInstructions)=>stages.every(s
 const projectInput = z.strictObject({ name:title, description:details.min(1), nextAction:details.optional(), links:details.optional(), archived:z.boolean().optional(), parentId:uuid.nullable().optional(),
   phaseInstructions:phaseInstructionsInput.optional(), requireReviewImage:z.boolean().optional() });
 const dependencyInput = z.strictObject({ dependencyId:uuid });
+/** A ticket named by its id or by its code (AT-208). */
+const taskRef = z.string().trim().min(1).max(160);
+const taskDependencyInput = z.strictObject({ dependsOn:taskRef });
+const linkOf=(t:Pick<typeof tasks.$inferSelect,'id'|'code'|'name'|'status'>):TaskLink=>({id:t.id,code:t.code,name:t.name,status:t.status});
+/** Tells the assistant, before the phase instruction, which prerequisites are still open. */
+function withWaiting(guidance:PhaseGuidance,waiting:TaskLink[]):PhaseGuidance&{waitingOn:string[]}{
+  if(!waiting.length||guidance.stage==='done')return {...guidance,waitingOn:waiting.map(t=>t.code)};
+  const note='Ce ticket attend encore '+waiting.map(t=>t.code+' ('+stageLabels[t.status]+')').join(', ')+' : il ne pourra pas passer à Terminé avant.';
+  return {...guidance,waitingOn:waiting.map(t=>t.code),text:guidance.text==='Aucune consigne pour cette phase.'?note:note+'\n\n'+guidance.text};
+}
+type Db=Pick<Awaited<Storage['db']>,'select'>;
+async function dependencyLinks(db:Db,projectId:string){
+  return db.select({taskId:taskDependencies.taskId,dependsOnId:taskDependencies.dependsOnId,author:taskDependencies.author,source:taskDependencies.source,createdAt:taskDependencies.createdAt})
+    .from(taskDependencies).innerJoin(tasks,eq(tasks.id,taskDependencies.taskId)).where(eq(tasks.projectId,projectId))
+    .orderBy(asc(taskDependencies.createdAt),asc(taskDependencies.taskId),asc(taskDependencies.dependsOnId));
+}
+/** Prerequisites (dependsOn) and dependents (blocks) of one task, with their current status. */
+async function linksOf(db:Db,taskId:string){
+  const fields={id:tasks.id,code:tasks.code,name:tasks.name,status:tasks.status};
+  const [dependsOn,blocks]=await Promise.all([
+    db.select(fields).from(taskDependencies).innerJoin(tasks,eq(tasks.id,taskDependencies.dependsOnId)).where(eq(taskDependencies.taskId,taskId)).orderBy(asc(tasks.sortOrder),asc(tasks.id)),
+    db.select(fields).from(taskDependencies).innerJoin(tasks,eq(tasks.id,taskDependencies.taskId)).where(eq(taskDependencies.dependsOnId,taskId)).orderBy(asc(tasks.sortOrder),asc(tasks.id)),
+  ]);
+  return {dependsOn:dependsOn.map(linkOf),blocks:blocks.map(linkOf),waitingOn:dependsOn.filter(t=>t.status!=='done').map(linkOf)};
+}
 const refFields={id:projects.id,name:projects.name,archived:projects.archived};
 const epicInput = z.strictObject({ name:title, goal:details.optional(), criteria:details.optional(), priority:z.enum(priorities).optional(), stage:z.enum(epicStages).optional() });
 const epicCompletion=z.discriminatedUnion('closed',[
@@ -158,6 +183,23 @@ export class AccessGuard implements CanActivate {
 }
 
 type ProjectTransaction=Parameters<Parameters<Awaited<Storage['db']>['transaction']>[0]>[0];
+
+/** Path of prerequisites from start to target (both included), or null when target cannot be reached. */
+export function dependencyPath(links:readonly {taskId:string;dependsOnId:string}[],start:string,target:string):string[]|null{
+  const next=new Map<string,string[]>();
+  for(const l of links)next.set(l.taskId,[...(next.get(l.taskId)??[]),l.dependsOnId]);
+  const previous=new Map<string,string>([[start,start]]),queue=[start];
+  while(queue.length){
+    const current=queue.shift()!;
+    if(current===target){
+      const path=[current];
+      for(let at=current;at!==start;){at=previous.get(at)!;path.unshift(at);}
+      return path;
+    }
+    for(const n of next.get(current)??[])if(!previous.has(n)){previous.set(n,current);queue.push(n);}
+  }
+  return null;
+}
 
 @Controller('projects')
 @UseGuards(AccessGuard)
@@ -301,7 +343,7 @@ export class AtriumController {
     const project=await this.loadProject(id),db=await this.db;
     const visible=visibleProjects(req.actor);
     const parentId=project.parentId&&allowed(req.actor,project.parentId)?project.parentId:null;
-    const [epicRows,taskRows,memory,parentRows,children,dependencies]=await Promise.all([
+    const [epicRows,taskRows,memory,parentRows,children,dependencies,taskLinks]=await Promise.all([
       db.select().from(epics).where(eq(epics.projectId,id)).orderBy(asc(epics.createdAt),asc(epics.id)),
       db.select().from(tasks).where(eq(tasks.projectId,id)).orderBy(asc(tasks.sortOrder),asc(tasks.id)),
       db.select().from(projectMemory).where(eq(projectMemory.projectId,id)).orderBy(desc(projectMemory.createdAt)),
@@ -309,13 +351,14 @@ export class AtriumController {
       db.select(refFields).from(projects).where(and(eq(projects.parentId,id),visible)).orderBy(asc(projects.name)),
       db.select(refFields).from(projectDependencies).innerJoin(projects,eq(projects.id,projectDependencies.dependencyId))
         .where(and(eq(projectDependencies.projectId,id),visible)).orderBy(asc(projects.name)),
+      dependencyLinks(db,id),
     ]);
     const reviewRows=taskRows.length ? await db.select().from(reviews).where(inArray(reviews.taskId,taskRows.map(t=>t.id))).orderBy(desc(reviews.createdAt)) : [];
     const {data:_data,...attachmentFields}=getTableColumns(attachments);
     const attachmentRows=taskRows.length ? await db.select(attachmentFields).from(attachments).where(inArray(attachments.taskId,taskRows.map(t=>t.id))).orderBy(asc(attachments.createdAt),asc(attachments.id)) : [];
     const [origin]=managesPortfolio(req.actor)?await (await this.db).select({id:projectDrafts.id}).from(projectDrafts)
       .where(eq(projectDrafts.projectId,project.id)).limit(1):[];
-    return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), reviews:reviewRows, attachments:attachmentRows, memory };
+    return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), taskDependencies:taskLinks, reviews:reviewRows, attachments:attachmentRows, memory };
   }
   @Get(':projectId/report') async report(@Param('projectId') id:string,@Req() req:AtriumRequest) {
     const workspace=await this.read(id,req),db=await this.db;
@@ -442,6 +485,10 @@ export class AtriumController {
       const data={...input,...(merged&&!sameInstructions(merged,current.phaseInstructions)?{phaseInstructions:merged}:{})};
       this.checkDone({...current,...data});
       if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return [current,project] as const;
+      if(data.status==='done'&&current.status!=='done'){
+        const {waitingOn:open}=await linksOf(tx,current.id);
+        if(open.length)throw new BadRequestException('Termine d’abord '+open.map(t=>t.code).join(', ')+' : ce ticket en dépend.');
+      }
       await this.checkReviewImage(tx,project,req.actor,current,data.status);
       const movingEpic=data.epicId!==undefined&&data.epicId!==current.epicId;
       const [saved]=await tx.update(tasks).set({...data,...(movingEpic?{sortOrder:sql`nextval('task_order_seq')`}:{})}).where(where).returning();
@@ -451,8 +498,9 @@ export class AtriumController {
       await this.alerts.recordTask(tx,saved,current);
       return [saved,project] as const;
     });
-    // The assistant learns what the (possibly new) phase expects without another call.
-    return {...withRevision(saved),guidance:phaseGuidance(project,saved)};
+    // The assistant learns what the (possibly new) phase expects, and what it still waits on, without another call.
+    const {waitingOn:open}=await linksOf(db,saved.id);
+    return {...withRevision(saved),waitingOn:open,guidance:withWaiting(phaseGuidance(project,saved),open)};
   }
   @HumanEdit()
   @Patch(':projectId/tasks/:taskId/order') async reorderTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest){
@@ -488,7 +536,62 @@ export class AtriumController {
       db.select().from(reviews).where(eq(reviews.taskId,task.id)).orderBy(desc(reviews.createdAt)),
       db.select(attachmentFields).from(attachments).where(eq(attachments.taskId,task.id)).orderBy(asc(attachments.createdAt),asc(attachments.id)),
     ]);
-    return {task:withRevision(task),epic:epicRows[0]??null,guidance:phaseGuidance(project,task),reviews:reviewRows,attachments:attachmentRows};
+    const links=await linksOf(db,task.id);
+    return {task:withRevision(task),epic:epicRows[0]??null,guidance:withWaiting(phaseGuidance(project,task),links.waitingOn),...links,reviews:reviewRows,attachments:attachmentRows};
+  }
+  /** Finds a ticket of this project by id or code; a ticket of another project is never matched. */
+  private async findTask(db:Db,projectId:string,ref:string){
+    const id=uuid.safeParse(ref);
+    const [task]=await db.select().from(tasks)
+      .where(and(eq(tasks.projectId,projectId),id.success?eq(tasks.id,id.data):sql`upper(${tasks.code}) = ${ref.toUpperCase()}`)).limit(1);
+    if(!task)throw new NotFoundException('Ticket introuvable dans ce projet : '+ref+'. Un ticket ne peut dépendre que d’un ticket du même projet.');
+    return task;
+  }
+  @HumanEdit()
+  @Post(':projectId/tasks/:taskId/dependencies') async linkTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest){
+    const projectId=parse(uuid,id),{dependsOn}=parse(taskDependencyInput,body);
+    await this.loadProject(projectId);
+    return (await this.db).transaction(async tx=>{
+      // The project row lock serializes link changes, so two concurrent links cannot close a loop together.
+      await this.lockBacklog(tx,projectId);
+      const [task,prerequisite]=[await this.findTask(tx,projectId,taskId),await this.findTask(tx,projectId,dependsOn)];
+      if(task.id===prerequisite.id)throw new BadRequestException('Un ticket ne peut pas dépendre de lui-même.');
+      const links=await dependencyLinks(tx,projectId);
+      if(links.some(l=>l.taskId===task.id&&l.dependsOnId===prerequisite.id))return {linked:true,...await linksOf(tx,task.id)};
+      if(task.status==='done'&&prerequisite.status!=='done')
+        throw new ConflictException(task.code+' est déjà terminé : rouvre-le avant de le faire dépendre de '+prerequisite.code+', qui ne l’est pas.');
+      const loop=dependencyPath(links,prerequisite.id,task.id);
+      if(loop){
+        const codes=await tx.select({id:tasks.id,code:tasks.code}).from(tasks).where(inArray(tasks.id,loop));
+        const code=(tid:string)=>codes.find(c=>c.id===tid)?.code??tid;
+        throw new ConflictException('Ce lien créerait une boucle : '+[task.id,...loop].map(code).join(' attend ')+'.');
+      }
+      const actor=auditFields(req.actor);
+      await tx.insert(taskDependencies).values({taskId:task.id,dependsOnId:prerequisite.id,author:actor.actorName,source:actor.source});
+      await tx.insert(taskAudit).values([
+        {taskId:task.id,kind:'updated',...actor,changes:{dependsOn:{before:null,after:prerequisite.code+' · '+prerequisite.name}}},
+        {taskId:prerequisite.id,kind:'updated',...actor,changes:{blocks:{before:null,after:task.code+' · '+task.name}}},
+      ]);
+      return {linked:true,...await linksOf(tx,task.id)};
+    });
+  }
+  @HumanEdit()
+  @Delete(':projectId/tasks/:taskId/dependencies/:dependsOn') async unlinkTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Param('dependsOn') dependsOn:string,@Req() req:AtriumRequest){
+    const projectId=parse(uuid,id),ref=parse(taskRef,dependsOn);
+    await this.loadProject(projectId);
+    return (await this.db).transaction(async tx=>{
+      await this.lockBacklog(tx,projectId);
+      const [task,prerequisite]=[await this.findTask(tx,projectId,taskId),await this.findTask(tx,projectId,ref)];
+      const removed=await tx.delete(taskDependencies).where(and(eq(taskDependencies.taskId,task.id),eq(taskDependencies.dependsOnId,prerequisite.id))).returning();
+      if(removed.length){
+        const actor=auditFields(req.actor);
+        await tx.insert(taskAudit).values([
+          {taskId:task.id,kind:'updated',...actor,changes:{dependsOn:{before:prerequisite.code+' · '+prerequisite.name,after:null}}},
+          {taskId:prerequisite.id,kind:'updated',...actor,changes:{blocks:{before:task.code+' · '+task.name,after:null}}},
+        ]);
+      }
+      return {linked:false,...await linksOf(tx,task.id)};
+    });
   }
   @Get(':projectId/tasks/:taskId/history') async taskHistory(@Param('projectId') id:string,@Param('taskId') taskId:string,@Query('page') query:unknown){
     const task=await this.loadTask(id,taskId),page=parse(historyPage,query),size=30;
