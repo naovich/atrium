@@ -549,12 +549,12 @@ export class AtriumController {
   }
   @HumanEdit()
   @Post(':projectId/tasks/:taskId/dependencies') async linkTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest){
-    const projectId=parse(uuid,id),{dependsOn}=parse(taskDependencyInput,body);
+    const projectId=parse(uuid,id),{dependsOn}=parse(taskDependencyInput,body),ref=parse(taskRef,taskId);
     await this.loadProject(projectId);
     return (await this.db).transaction(async tx=>{
       // The project row lock serializes link changes, so two concurrent links cannot close a loop together.
       await this.lockBacklog(tx,projectId);
-      const [task,prerequisite]=[await this.findTask(tx,projectId,taskId),await this.findTask(tx,projectId,dependsOn)];
+      const [task,prerequisite]=[await this.findTask(tx,projectId,ref),await this.findTask(tx,projectId,dependsOn)];
       if(task.id===prerequisite.id)throw new BadRequestException('Un ticket ne peut pas dépendre de lui-même.');
       const links=await dependencyLinks(tx,projectId);
       if(links.some(l=>l.taskId===task.id&&l.dependsOnId===prerequisite.id))return {linked:true,...await linksOf(tx,task.id)};
@@ -577,11 +577,11 @@ export class AtriumController {
   }
   @HumanEdit()
   @Delete(':projectId/tasks/:taskId/dependencies/:dependsOn') async unlinkTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Param('dependsOn') dependsOn:string,@Req() req:AtriumRequest){
-    const projectId=parse(uuid,id),ref=parse(taskRef,dependsOn);
+    const projectId=parse(uuid,id),ref=parse(taskRef,dependsOn),target=parse(taskRef,taskId);
     await this.loadProject(projectId);
     return (await this.db).transaction(async tx=>{
       await this.lockBacklog(tx,projectId);
-      const [task,prerequisite]=[await this.findTask(tx,projectId,taskId),await this.findTask(tx,projectId,ref)];
+      const [task,prerequisite]=[await this.findTask(tx,projectId,target),await this.findTask(tx,projectId,ref)];
       const removed=await tx.delete(taskDependencies).where(and(eq(taskDependencies.taskId,task.id),eq(taskDependencies.dependsOnId,prerequisite.id))).returning();
       if(removed.length){
         const actor=auditFields(req.actor);

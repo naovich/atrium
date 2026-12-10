@@ -7,10 +7,10 @@ type StoredMemory = Omit<Memory,'createdAt'> & {createdAt:Date};
 type ReportInput = {
   project: {id:string;name:string;description:string;nextAction:string;archived:boolean};
   parent:ProjectRef|null;children:ProjectRef[];dependencies:ProjectRef[];
-  tasks:StoredTask[];memory:StoredMemory[];taskDependencies?:Pick<TaskDependency,'taskId'|'dependsOnId'>[];
+  tasks:StoredTask[];memory:StoredMemory[];taskDependencies:Pick<TaskDependency,'taskId'|'dependsOnId'>[];
 };
 export function makeProjectReport(
-  {project,tasks,memory,parent,children,dependencies,taskDependencies=[]}:ReportInput,
+  {project,tasks,memory,parent,children,dependencies,taskDependencies}:ReportInput,
   activity?:{taskId:string;kind:string;createdAt:Date;actorName:string},
   correction?:{memoryId:string;createdAt:Date;editor:string},
 ):ProjectReport{

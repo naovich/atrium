@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { epicStageLabels, epicStages, isCommitted, priorities, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type PhaseInstructions, type Task, type TaskAuditEvent, type TaskChangeValue, type TaskDependency, type Workspace, waitingOn } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
+import { boardColumn } from '../shared/board';
 import { draftPath, projectPath, readRoute, type View } from '../shared/navigation';
 import { DraftsView } from './drafts';
 import type { ProjectReport } from '../shared/report';
@@ -53,20 +54,12 @@ function PhaseInstructionsPanel({project}:{project:Project}){
 function Select({label,name,value,children}:{label:string;name:string;value?:string;children:ReactNode}){
   return <label className="field">{label}<select name={name} defaultValue={value}>{children}</select></label>;
 }
-// AT-212: in « À faire », the most urgent tickets come first; equal priorities keep the backlog order.
-// AT-213: tickets that can start now come before those waiting on an unfinished prerequisite.
-function boardColumn(tasks:Task[],stage:Stage,all:Task[]=tasks,links:TaskDependency[]=[]){
-  const column=tasks.filter(t=>t.status===stage);
-  if(stage!=='todo')return column;
-  const waiting=new Set(column.filter(t=>waitingOn(t,all,links).length).map(t=>t.id));
-  return column.sort((a,b)=>Number(waiting.has(a.id))-Number(waiting.has(b.id))||priorities.indexOf(a.priority)-priorities.indexOf(b.priority)||a.sortOrder-b.sortOrder||(a.id<b.id?-1:a.id>b.id?1:0));
-}
 /** Tickets still waiting for this one: not done themselves, linked to it as a prerequisite. */
 const unblocks=(task:Task,workspace:Workspace)=>{
   const dependents=new Set(workspace.taskDependencies.filter(l=>l.dependsOnId===task.id).map(l=>l.taskId));
   return workspace.tasks.filter(t=>dependents.has(t.id)&&t.status!=='done');
 };
-function TaskDependencies({task,workspace,readOnly,link}:{task:Task;workspace:Workspace;readOnly:boolean;link:(task:Task,dependsOn:string,method:'POST'|'DELETE')=>Promise<void>}){
+function TaskDependencies({task,workspace,readOnly,link}:{task:Task;workspace:Workspace;readOnly:boolean;link:(task:Task,dependsOn:string,method:'POST'|'DELETE')=>Promise<boolean>}){
   const [choice,setChoice]=useState(''),[working,setWorking]=useState(false);
   const prerequisites=new Set(workspace.taskDependencies.filter(l=>l.taskId===task.id).map(l=>l.dependsOnId));
   const dependsOn=workspace.tasks.filter(t=>prerequisites.has(t.id));
@@ -74,7 +67,7 @@ function TaskDependencies({task,workspace,readOnly,link}:{task:Task;workspace:Wo
   const candidates=workspace.tasks.filter(t=>t.id!==task.id&&!prerequisites.has(t.id));
   async function run(dependsOn:string,method:'POST'|'DELETE'){
     setWorking(true);
-    try{await link(task,dependsOn,method);if(method==='POST')setChoice('');}finally{setWorking(false);}
+    try{if(await link(task,dependsOn,method)&&method==='POST')setChoice('');}finally{setWorking(false);}
   }
   return <section className="task-links" aria-label="Tickets liés">
     <p>Dépend de</p>
@@ -157,7 +150,7 @@ function TaskCode({code}:{code:string}){
     {notice&&<span className="task-code-notice" role="status">{notice}</span>}
   </div>;
 }
-function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerKey,removeImage,link}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean;access:Access|null;ownerKey:string;removeImage:(item:Attachment)=>Promise<void>;link:(task:Task,dependsOn:string,method:'POST'|'DELETE')=>Promise<void>}){
+function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerKey,removeImage,link}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean;access:Access|null;ownerKey:string;removeImage:(item:Attachment)=>Promise<void>;link:(task:Task,dependsOn:string,method:'POST'|'DELETE')=>Promise<boolean>}){
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     const dialog=ref.current;
@@ -290,7 +283,7 @@ function App(){
   const [stageFilter,setStageFilter]=useState<Stage|'all'>('all');
   const [showBacklog,setShowBacklog]=useState(false);
   const menuButton=useRef<HTMLButtonElement>(null);
-  useEffect(()=>{setMenuOpen(false);setStageFilter('all');},[route]);
+  useEffect(()=>{setMenuOpen(false);setStageFilter('all');setBoardNotice('');},[route]);
   const {view,projectId}=route;
   const [production,setProduction]=useState(false),[signedIn,setSignedIn]=useState(false);
   const ready=local||signedIn||!!key;
@@ -469,14 +462,15 @@ function App(){
     }catch(e){setEditError((e as Error).message);}
   }
   async function linkTask(task:Task,dependsOn:string,method:'POST'|'DELETE'){
-    if(!workspace)return;
+    if(!workspace)return false;
     const id=workspace.project.id,path='/projects/'+id+'/tasks/'+task.id+'/dependencies';
     setEditError('');
     try{
       await api(method==='POST'?path:path+'/'+dependsOn,method,method==='POST'?{dependsOn}:undefined);
       const fresh=await api<Workspace>('/projects/'+id);
       if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);
-    }catch(e){setEditError((e as Error).message);}
+      return true;
+    }catch(e){setEditError((e as Error).message);return false;}
   }
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); if(!editor||busy||!writable)return;
@@ -642,9 +636,10 @@ function App(){
     const id=workspace.project.id, path='/projects/'+id;
     setMovingTask(task.id);setError('');setBoardNotice('');setReport(null);
     try{
-      const changed=await api<Task&{waitingOn?:{code:string}[]}>(path+'/tasks/'+task.id,'PATCH',{status,expectedStatus:task.status,expectedRevision:task.revision});
-      if(changed.status==='doing'&&changed.waitingOn?.length)setBoardNotice(task.code+' est en cours alors qu’il attend encore '+changed.waitingOn.map(p=>p.code).join(', ')+'. Il ne pourra pas passer à Terminé avant.');
-      setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===changed.id?changed:t)}:current);
+      const changed=await api<Task&{waitingOn?:{code:string}[];guidance?:unknown}>(path+'/tasks/'+task.id,'PATCH',{status,expectedStatus:task.status,expectedRevision:task.revision});
+      const {waitingOn:open,guidance:_guidance,...saved}=changed;
+      if(saved.status==='doing'&&open?.length)setBoardNotice(saved.id);
+      setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===saved.id?saved:t)}:current);
       if(isCommitted(changed)&&changed.status!=='done'&&workspace.epics.some(e=>e.id===changed.epicId&&(e.closedAt||e.stage==='backlog'))){
         const refreshed=await api<Workspace>(path);
         if(readRoute(location.pathname).projectId===id)setWorkspace(refreshed);
@@ -749,7 +744,11 @@ function App(){
         {projectId&&<a href={workspace?.parent?projectPath(workspace.parent.id):'/'} onClick={follow} className="text-button project-back"><span aria-hidden="true">←</span> {workspace?.parent?'Retour à '+workspace.parent.name:'Retour aux projets'}</a>}
         <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name||'Fiche projet':viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
         {view==='portfolio'?(owner&&<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>):view==='project'?(writable&&<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>):view==='backlog'?(writable&&<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>):view==='board'?(writable&&<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>):view==='memory'?(writable&&<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>):null}</header>
-        {error&&<p className="notice failure" role="alert">{error}</p>}{boardNotice&&workspace&&<p className="notice warning" role="status">{boardNotice}</p>}{loading&&<p role="status">Chargement…</p>}
+        {error&&<p className="notice failure" role="alert">{error}</p>}{workspace&&(()=>{
+          // Shown while the started ticket still waits; it goes away once its prerequisites are done.
+          const started=workspace.tasks.find(t=>t.id===boardNotice&&t.status==='doing'),open=started?waitingOn(started,workspace.tasks,workspace.taskDependencies):[];
+          return started&&open.length>0&&<p className="notice warning" role="status">{started.code} est en cours alors qu’il attend encore {open.map(p=>p.code).join(', ')}. Il ne pourra pas passer à Terminé avant.</p>;
+        })()}{loading&&<p role="status">Chargement…</p>}
         {view==='portfolio'&&<>
           {production&&owner&&<AgentKeys api={api} projects={projects}/>}
           {githubConnection()}
