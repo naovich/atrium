@@ -1,12 +1,13 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, index, integer, jsonb, pgEnum, pgSequence, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
-import { priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange, type MemorySnapshot } from '../shared/model';
+import { epicStages, priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange, type MemorySnapshot } from '../shared/model';
 
 import type { ProjectReport } from '../shared/report';
 import type { RepositoryProvider } from '../shared/evidence';
 
 export const priority = pgEnum('priority', priorities);
 export const stage = pgEnum('task_stage', stages);
+export const epicStage = pgEnum('epic_stage', epicStages);
 export const verdict = pgEnum('review_verdict', ['approved','changes']);
 export const memoryKind = pgEnum('memory_kind', ['decision','finding','blocker']);
 const time = () => timestamp('created_at', { withTimezone:true }).defaultNow().notNull();
@@ -25,7 +26,7 @@ export const projectDependencies = pgTable('project_dependencies',{
 export const epics = pgTable('epics', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
   name:text('name').notNull(), goal:text('goal').default('').notNull(), criteria:text('criteria').default('').notNull(),
-  priority:priority('priority').default('normal').notNull(), createdAt:time(),
+  priority:priority('priority').default('normal').notNull(), stage:epicStage('stage').default('active').notNull(), createdAt:time(),
   closedAt:timestamp('closed_at',{withTimezone:true}), completionEvidence:text('completion_evidence').default('').notNull(),
 }, t=>[index('epics_project_idx').on(t.projectId)]);
 export const taskCodeSeq = pgSequence('task_code_seq');

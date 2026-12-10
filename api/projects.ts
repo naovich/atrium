@@ -1,9 +1,9 @@
 import { BadRequestException, Body, CanActivate, ConflictException, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Query, Req, SetMetadata, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { managedAgentKeys } from './agent-keys';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { priorities, stages, type TaskChange, type TaskAuditSource } from '../shared/model';
+import { epicStages, priorities, stages, type TaskChange, type TaskAuditSource } from '../shared/model';
 import { importedTaskCode } from '../shared/task-code';
 import { epics, memoryRevisions, projectDependencies, projectDrafts, projectMemory, projects, reviews, savedReports, taskAudit, tasks } from './schema';
 import { makeProjectReport } from './project-report';
@@ -20,7 +20,7 @@ const short = z.string().trim().max(250);
 const projectInput = z.strictObject({ name:title, description:details.min(1), nextAction:details.optional(), links:details.optional(), archived:z.boolean().optional(), parentId:uuid.nullable().optional() });
 const dependencyInput = z.strictObject({ dependencyId:uuid });
 const refFields={id:projects.id,name:projects.name,archived:projects.archived};
-const epicInput = z.strictObject({ name:title, goal:details.optional(), criteria:details.optional(), priority:z.enum(priorities).optional() });
+const epicInput = z.strictObject({ name:title, goal:details.optional(), criteria:details.optional(), priority:z.enum(priorities).optional(), stage:z.enum(epicStages).optional() });
 const epicCompletion=z.discriminatedUnion('closed',[
   z.strictObject({closed:z.literal(true),evidence:details.min(1),expectedRevision:revisionInput.optional()}),
   z.strictObject({closed:z.literal(false),expectedRevision:revisionInput.optional()}),
@@ -162,8 +162,15 @@ export class AtriumController {
   }
 
   private async reopenEpicFor(tx:ProjectTransaction,projectId:string,epicId:string|null|undefined,status?:string){
-    if(!epicId||status==='done')return;
+    // Backlog ideas neither reopen a closed epic nor take on a backlog epic.
+    if(!epicId||status==='done'||status==='backlog')return;
     await tx.update(epics).set({closedAt:null,completionEvidence:''}).where(and(eq(epics.id,epicId),eq(epics.projectId,projectId),isNotNull(epics.closedAt)));
+    await tx.update(epics).set({stage:'active'}).where(and(eq(epics.id,epicId),eq(epics.projectId,projectId),eq(epics.stage,'backlog')));
+  }
+  private async checkEpicBacklog(tx:ProjectTransaction,projectId:string,epicId:string){
+    const [committed]=await tx.select({id:tasks.id}).from(tasks)
+      .where(and(eq(tasks.projectId,projectId),eq(tasks.epicId,epicId),notInArray(tasks.status,['backlog','done']))).limit(1);
+    if(committed)throw new ConflictException('Remets d’abord au backlog les tickets engagés de cet épic, ou termine-les.');
   }
 
   private checkDone(task:{status?:string;criteria?:string;evidence?:string;blocked?:boolean;needsDecision?:boolean}) {
@@ -193,7 +200,7 @@ export class AtriumController {
     const visible=visibleProjects(req.actor);
     const rows=await db.select({
       project:projects,
-      blockedCount:sql<number>`count(${tasks.id}) filter (where ${tasks.blocked})`.mapWith(Number),
+      blockedCount:sql<number>`count(${tasks.id}) filter (where ${tasks.blocked} and ${tasks.status} <> 'backlog')`.mapWith(Number),
       decisionCount:sql<number>`count(${tasks.id}) filter (where ${tasks.needsDecision})`.mapWith(Number),
     }).from(projects).leftJoin(tasks,and(eq(tasks.projectId,projects.id),sql`${tasks.status} <> 'done'`))
       .where(visible).groupBy(projects.id).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
@@ -323,6 +330,7 @@ export class AtriumController {
       if(!current)throw new NotFoundException('Epic introuvable.');
       checkRevision(current,expectedRevision,req.actor.kind==='human');
       if(current.closedAt&&input.criteria!==undefined&&input.criteria!==current.criteria)throw new ConflictException('Rouvre l’épic avant de changer ses critères de fin.');
+      if(input.stage==='backlog'&&current.stage!=='backlog')await this.checkEpicBacklog(tx,id,current.id);
       const [saved]=await tx.update(epics).set(input).where(where).returning();
       return withRevision(saved);
     });
@@ -338,7 +346,8 @@ export class AtriumController {
       checkRevision(current,input.expectedRevision,req.actor.kind==='human');
       if(input.closed){
         if(!current.criteria.trim())throw new BadRequestException('Renseigne les critères de fin de l’épic avant de le terminer.');
-        const [open]=await tx.select({id:tasks.id}).from(tasks).where(and(eq(tasks.projectId,id),eq(tasks.epicId,current.id),ne(tasks.status,'done'))).limit(1);
+        // Backlog ideas stay attached for later and do not hold back the closure.
+        const [open]=await tx.select({id:tasks.id}).from(tasks).where(and(eq(tasks.projectId,id),eq(tasks.epicId,current.id),notInArray(tasks.status,['done','backlog']))).limit(1);
         if(open)throw new ConflictException('Termine les tâches de l’épic avant de clôturer ses critères.');
       }
       const [saved]=await tx.update(epics).set(input.closed?{closedAt:current.closedAt??new Date(),completionEvidence:input.evidence}:{closedAt:null,completionEvidence:''}).where(where).returning();
@@ -353,6 +362,10 @@ export class AtriumController {
     const saved=await db.transaction(async tx=>{
       await this.lockBacklog(tx,id);
       const code=importedTaskCode(data.name);
+      if(data.status===undefined&&data.epicId){
+        const [epic]=await tx.select({stage:epics.stage}).from(epics).where(and(eq(epics.id,data.epicId),eq(epics.projectId,id)));
+        if(epic?.stage==='backlog')data.status='backlog';
+      }
       const values={...data,projectId:id};
       const [preserved]=code
         ? await tx.insert(tasks).values({...values,code}).onConflictDoNothing({target:[tasks.projectId,tasks.code]}).returning()

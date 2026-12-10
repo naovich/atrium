@@ -1,13 +1,18 @@
 import type { EvidenceEvent, RepositoryProvider } from './evidence';
 
-export const stages = ['todo', 'doing', 'ai_review', 'done'] as const;
+export const stages = ['backlog', 'todo', 'doing', 'ai_review', 'done'] as const;
 export type Stage = typeof stages[number];
-export const stageLabels: Record<Stage,string> = { todo:'À faire', doing:'En cours', ai_review:'En revue IA', done:'Terminé' };
+export const stageLabels: Record<Stage,string> = { backlog:'Backlog', todo:'À faire', doing:'En cours', ai_review:'En revue IA', done:'Terminé' };
+/** A backlog task is an idea kept for later: it is not yet taken on as a ticket. */
+export const isCommitted = (task: Pick<Task,'status'>) => task.status !== 'backlog';
+export const epicStages = ['backlog', 'active'] as const;
+export type EpicStage = typeof epicStages[number];
+export const epicStageLabels: Record<EpicStage,string> = { backlog:'Au backlog', active:'Engagé' };
 export const priorities = ['high', 'normal', 'low'] as const;
 export type Priority = typeof priorities[number];
 export interface Project { revision:string; id:string; name:string; description:string; nextAction:string; links:string; archived:boolean; parentId:string|null }
 export interface PortfolioProject extends Project { blockedCount:number; decisionCount:number }
-export interface Epic { revision:string; id:string; projectId:string; name:string; goal:string; criteria:string; priority:Priority; closedAt:string|null; completionEvidence:string }
+export interface Epic { revision:string; id:string; projectId:string; name:string; goal:string; criteria:string; priority:Priority; stage:EpicStage; closedAt:string|null; completionEvidence:string }
 export interface Task { revision:string; id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string }
 export type TaskChangeValue = string | boolean | null;
 export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
@@ -32,6 +37,6 @@ export interface AlertFeed { settings:WatchSettings; alerts:Alert[] }
 export type WatchKind='task'|'pull_request'|'ci'|'deadline';
 export interface TargetedWatch { id:string; kind:WatchKind; title:string; dueAt:string|null; createdAt:string; fired:boolean }
 export type ReportFrequency='daily'|'weekly';
-export interface ReportSnapshot { generatedAt:string; projects:{id:string;name:string;nextAction:string;todo:number;active:number;completed:number;blocked:string[];decisions:string[]}[] }
+export interface ReportSnapshot { generatedAt:string; projects:{id:string;name:string;nextAction:string;backlog?:number;todo:number;active:number;completed:number;blocked:string[];decisions:string[]}[] }
 export interface ReportSchedule { id:string; title:string; frequency:ReportFrequency; projectIds:string[]; nextRunAt:string; enabled:boolean; latest:ReportSnapshot|null }
 export interface Access { name:string; kind:'owner'|'human'|'assistant'; role:'reader'|'editor'|'admin' }

@@ -78,6 +78,13 @@
       "when": 1796446690416,
       "tag": "0010_early_golden_guardian",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796865763153,
+      "tag": "0011_backlog_stage",
+      "breakpoints": true
     }
   ]
 }

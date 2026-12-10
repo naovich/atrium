@@ -1,7 +1,7 @@
 import { AgentKeys } from './agent-keys';
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { priorities, stages, stageLabels, type Access, type AlertFeed, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
+import { epicStageLabels, epicStages, isCommitted, priorities, stages, stageLabels, type Access, type AlertFeed, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
 import { draftPath, projectPath, readRoute, type View } from '../shared/navigation';
@@ -123,7 +123,10 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access}:{edit
           <Field label="Nom de l’epic" name="name" value={editor.item?.name} required/>
           <Field label="Objectif" name="goal" value={editor.item?.goal} wide/>
           <Field label="Critères de fin" name="criteria" value={editor.item?.criteria} wide/>
-          <PriorityField value={editor.item?.priority}/>
+          <div className="field-grid">
+            <PriorityField value={editor.item?.priority}/>
+            <Select label="État" name="stage" value={editor.item?.stage??'active'}>{epicStages.map(s=><option key={s} value={s}>{epicStageLabels[s]}</option>)}</Select>
+          </div>
         </>}
         {editor.kind==='epicCompletion'&&<>
           <p>{editor.item.name}</p>
@@ -140,7 +143,7 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access}:{edit
             <Select label="Epic" name="epicId" value={editor.item?.epicId??editor.epicId??''}>
               <option value="">À classer</option>{workspace?.epics.map(e=><option value={e.id} key={e.id}>{e.name}</option>)}
             </Select>
-            <Select label="Statut" name="status" value={editor.item?.status??'todo'}>{stages.map(s=><option key={s} value={s}>{stageLabels[s]}</option>)}</Select>
+            <Select label="Statut" name="status" value={editor.item?.status??(workspace?.epics.find(e=>e.id===editor.epicId)?.stage==='backlog'?'backlog':'todo')}>{stages.map(s=><option key={s} value={s}>{stageLabels[s]}</option>)}</Select>
             <PriorityField value={editor.item?.priority}/>
             <Field label="Responsable" name="assignee" value={editor.item?.assignee}/>
           </div>
@@ -211,6 +214,7 @@ function App(){
   const [route,setRoute]=useState(()=>readRoute(location.pathname)),[editor,setEditor]=useState<Editor|null>(null);
   const [menuOpen,setMenuOpen]=useState(false);
   const [stageFilter,setStageFilter]=useState<Stage|'all'>('all');
+  const [showBacklog,setShowBacklog]=useState(false);
   const menuButton=useRef<HTMLButtonElement>(null);
   useEffect(()=>{setMenuOpen(false);setStageFilter('all');},[route]);
   const {view,projectId}=route;
@@ -389,7 +393,7 @@ function App(){
     if(editor.kind==='project'){
       path='/projects'+(editor.item?'/'+editor.item.id:''); method=editor.item?'PATCH':'POST';body={...f('name','description','nextAction','links'),...(owner?{parentId:str(d,'parentId')||null}:{}),...ifCurrent};
     }else if(editor.kind==='epic'){
-      path+='/epics'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';body={...f('name','goal','criteria','priority'),...ifCurrent};
+      path+='/epics'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';body={...f('name','goal','criteria','priority','stage'),...ifCurrent};
     }else if(editor.kind==='epicCompletion'){
       path+='/epics/'+editor.item.id+'/completion';method='PATCH';
       body=editor.item.closedAt?{closed:false,expectedRevision:editor.item.revision}:{closed:true,evidence:str(d,'completionEvidence'),expectedRevision:editor.item.revision};
@@ -425,9 +429,12 @@ function App(){
   const query=searchKey(search.trim());
   const shownProjects=projects.filter(p=>projectMatches(p,portfolioFilter)
     &&(query?searchKey(p.name).includes(query):portfolioFilter!=='all'||!p.parentId));
-  const done=workspace?.tasks.filter(t=>t.status==='done').length??0;
-  const blocked=workspace?.tasks.filter(t=>t.blocked).length??0;
+  const committed=workspace?.tasks.filter(isCommitted)??[];
+  const done=committed.filter(t=>t.status==='done').length;
+  const blocked=committed.filter(t=>t.blocked).length;
+  const backlogCount=(workspace?.tasks.length??0)-committed.length;
   const relevant=workspace?.tasks.filter(t=>epicFilter==='all'||(t.epicId??'none')===epicFilter)??[];
+  const boardStages=showBacklog?stages:stages.filter(s=>s!=='backlog');
   async function refreshReport(){
     setError('');
     try{
@@ -536,7 +543,7 @@ function App(){
     try{
       const changed=await api<Task>(path+'/tasks/'+task.id,'PATCH',{status,expectedStatus:task.status,expectedRevision:task.revision});
       setWorkspace(current=>current?.project.id===id?{...current,tasks:current.tasks.map(t=>t.id===changed.id?changed:t)}:current);
-      if(changed.status!=='done'&&workspace.epics.some(e=>e.id===changed.epicId&&e.closedAt)){
+      if(isCommitted(changed)&&changed.status!=='done'&&workspace.epics.some(e=>e.id===changed.epicId&&(e.closedAt||e.stage==='backlog'))){
         const refreshed=await api<Workspace>(path);
         if(readRoute(location.pathname).projectId===id)setWorkspace(refreshed);
       }
@@ -566,8 +573,16 @@ function App(){
       try{const data=await api<Workspace>(path);if(readRoute(location.pathname).projectId===id)setWorkspace(data);}catch{ /* keep the original message */ }
     }finally{setReordering(false);}
   }
-  function drawBacklogTasks(items:Task[]){
+  function drawTaskList(items:Task[]){
     return items.map((item,index)=>drawTask(item,{previous:items[index-1],next:items[index+1]}));
+  }
+  function drawBacklogTasks(items:Task[]){
+    const tickets=items.filter(isCommitted),ideas=items.filter(t=>!isCommitted(t));
+    return <>
+      {tickets.length>0&&<div className="task-list">{drawTaskList(tickets)}</div>}
+      {ideas.length>0&&<details className="backlog-ideas" open={tickets.length===0}><summary>Au backlog, pas encore pris en ticket ({ideas.length})</summary>
+        <div className="task-list">{drawTaskList(ideas)}</div></details>}
+    </>;
   }
   function drawTask(t:Task,order?:{previous?:Task;next?:Task}){
     if(!workspace)return null;
@@ -578,11 +593,14 @@ function App(){
       <TaskCode code={t.code}/>
       <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{taskCaption(t.name,t.code)}</button>
       {t.nextAction&&<p>{t.nextAction}</p>}
-      <div className="tags">{t.blocked&&<span className="badge warning">Bloquée</span>}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}</div>
+      <div className="tags">{t.status==='backlog'&&<span className="badge">Backlog</span>}{t.blocked&&<span className="badge warning">Bloquée</span>}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}</div>
       <footer><span>{t.assignee||pLabels[t.priority]}</span>{canReview&&<button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button>}</footer>
       {view==='board'&&writable&&<label className="field">Déplacer vers<select aria-label={'Déplacer '+t.name} value={t.status} disabled={movingTask!==null} onChange={e=>void moveTask(t,e.target.value as Stage)}>
         {stages.map(stage=><option key={stage} value={stage}>{stageLabels[stage]}</option>)}
       </select></label>}
+      {view==='backlog'&&writable&&(t.status==='backlog'||t.status==='todo')&&<div className="actions">
+        <button type="button" className="text-button" disabled={movingTask!==null} onClick={()=>void moveTask(t,t.status==='backlog'?'todo':'backlog')}>
+          {t.status==='backlog'?'Prendre en ticket':'Remettre au backlog'}</button></div>}
       {writable&&order&&<div className="actions task-order" aria-label="Ordre du ticket">
         <button type="button" className="text-button" aria-label={'Monter '+t.code} aria-disabled={!order.previous||reordering}
           onClick={()=>{if(order.previous)void reorder(t,order.previous,'up');}}>↑ Monter</button>
@@ -655,7 +673,7 @@ function App(){
         {view==='project'&&workspace&&<>
           {owner&&workspace.originDraftId&&<p><a href={draftPath(workspace.originDraftId)} onClick={follow}>Voir le brouillon d’origine</a></p>}
           <div className="split"><section className="panel"><h2>Description globale</h2><p className="preserve">{workspace.project.description}</p>{workspace.project.links&&<><h3>Liens utiles</h3><UsefulLinks value={workspace.project.links}/></>}</section><section className="panel"><h2>Prochaine action</h2><p className="preserve">{workspace.project.nextAction||'Non renseignée.'}</p><button className="soft" onClick={()=>void refreshReport()}>Compte rendu</button><button type="button" className="soft" onClick={()=>void exportProject()}>Exporter en JSON</button></section></div>
-          <div className="metrics"><section className="panel"><span>Tâches terminées</span><strong>{done} / {workspace.tasks.length}</strong></section><section className="panel"><span>Bloquées</span><strong>{blocked}</strong></section></div>
+          <div className="metrics"><section className="panel"><span>Tickets terminés</span><strong>{done} / {committed.length}</strong></section><section className="panel"><span>Bloquées</span><strong>{blocked}</strong></section><section className="panel"><span>Au backlog</span><strong>{backlogCount}</strong></section></div>
           {report&&<section className="panel report"><h2>Compte rendu et reprise</h2><ReportDetails report={report} follow={follow}/></section>}
           <div className="split">
             <section className="panel" aria-labelledby="subprojects-title">
@@ -676,24 +694,25 @@ function App(){
         </>}
         {view==='backlog'&&workspace&&<div className="backlog">
           {[...workspace.epics].sort((a,b)=>priorities.indexOf(a.priority)-priorities.indexOf(b.priority)).map(ep=>{
-            const tasks=workspace.tasks.filter(t=>t.epicId===ep.id);
-            return <details className="panel epic" key={ep.id} open><summary><strong>{ep.name}</strong><span className="badge">{tasks.filter(t=>t.status==='done').length} / {tasks.length} terminées</span>{ep.closedAt&&<span className="badge success">Épic terminé</span>}{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
+            const tasks=workspace.tasks.filter(t=>t.epicId===ep.id),tickets=tasks.filter(isCommitted);
+            return <details className={'panel epic'+(ep.stage==='backlog'?' epic-backlog':'')} key={ep.id} open><summary><strong>{ep.name}</strong>{ep.stage==='backlog'&&<span className="badge">US au backlog</span>}<span className="badge">{tickets.filter(t=>t.status==='done').length} / {tickets.length} terminées</span>{ep.closedAt&&<span className="badge success">Épic terminé</span>}{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
               {ep.goal&&<p className="preserve">{ep.goal}</p>}{ep.criteria&&<p className="preserve"><strong>Critères : </strong>{ep.criteria}</p>}
               {ep.closedAt&&<p className="preserve"><strong>Preuve :</strong> {ep.completionEvidence}</p>}
               {writable&&<div className="actions"><button className="text-button" onClick={()=>edit({kind:'epic',item:ep})}>Modifier l’epic</button><button className="text-button" onClick={()=>edit({kind:'task',epicId:ep.id})}>Ajouter une tâche</button><button className="text-button" onClick={()=>edit({kind:'epicCompletion',item:ep})}>{ep.closedAt?'Rouvrir l’épic':'Terminer l’épic'}</button></div>}
-              <div className="task-list">{drawBacklogTasks(tasks)}</div>
+              {drawBacklogTasks(tasks)}
             </details>;
           })}
-          <section className="panel"><h2>À classer</h2><div className="task-list">{drawBacklogTasks(workspace.tasks.filter(t=>!t.epicId))}</div>{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>
+          <section className="panel"><h2>À classer</h2>{drawBacklogTasks(workspace.tasks.filter(t=>!t.epicId))}{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>
         </div>}
         {view==='board'&&workspace&&<>
           <div className="board-filter">
             <label className="field mobile-board-status">Filtrer par statut<select value={stageFilter} onChange={e=>setStageFilter(e.target.value as Stage|'all')}>
               <option value="all">Tous les tickets</option>
-              {stages.map(s=><option key={s} value={s}>{stageLabels[s]}</option>)}
+              {boardStages.map(s=><option key={s} value={s}>{stageLabels[s]}</option>)}
             </select></label>
+            <label className="check-row"><input type="checkbox" checked={showBacklog} onChange={e=>{setShowBacklog(e.target.checked);if(!e.target.checked&&stageFilter==='backlog')setStageFilter('all');}}/> Afficher le backlog</label>
             <label className="field">Filtrer par epic<select value={epicFilter} onChange={e=>setEpicFilter(e.target.value)}><option value="all">Tous les epics</option><option value="none">À classer</option>{workspace.epics.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label></div>
-          <div className="board">{stages.map(s=><section key={s} className={'column '+s+(dropTarget===s?' drop-target':'')} aria-label={stageLabels[s]}
+          <div className={'board'+(showBacklog?' with-backlog':'')}>{boardStages.map(s=><section key={s} className={'column '+s+(dropTarget===s?' drop-target':'')} aria-label={stageLabels[s]}
             data-mobile-hidden={stageFilter!=='all'&&stageFilter!==s}
             onDragOver={e=>{if(draggedTask.current){e.preventDefault();e.dataTransfer.dropEffect='move';setDropTarget(s);}}}
             onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setDropTarget(current=>current===s?null:current);}}

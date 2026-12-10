@@ -3,7 +3,7 @@ import { readFileSync, statSync } from 'fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { priorities, stages } from '../shared/model';
+import { epicStages, priorities, stages } from '../shared/model';
 import { draftNotesLimit,draftTitleLimit } from '../shared/drafts';
 
 const origin=new URL(process.env.ATRIUM_API_ORIGIN??'http://127.0.0.1:3000');
@@ -78,15 +78,15 @@ server.registerTool('read_portfolio_draft',{description:'Lire un brouillon du po
 server.registerTool('create_portfolio_draft',{description:'Créer un brouillon du portefeuille. Clé universelle requise.',inputSchema:{title:z.string().max(draftTitleLimit).optional(),notes:z.string().max(draftNotesLimit).optional()}},body=>callApi(key,'POST','/drafts',body));
 server.registerTool('convert_portfolio_draft',{description:'Convertir un brouillon en projet seulement sur demande. Clé universelle requise, aucun dépôt Git créé.',inputSchema:{draftId:id,expectedRevision:z.number().int().min(1),name:title,description:details.min(1),tasks:z.array(title).max(50).optional()}},({draftId,...body})=>callApi(key,'POST','/drafts/'+draftId+'/convert',body));
 server.registerTool('update_project',{description:'Mettre à jour la description et la prochaine action d’un projet existant.',inputSchema:{projectId:id,expectedRevision:revision, changes:z.strictObject({name:title.optional(),description:details.min(1).optional(),nextAction:details.optional(),links:details.optional()})}},({projectId,changes,expectedRevision})=>call('PATCH','/'+projectId,{...changes,expectedRevision}));
-const epicData=z.strictObject({name:title,goal:details.optional(),criteria:details.optional(),priority:z.enum(priorities).optional()});
-server.registerTool('create_epic',{description:'Créer un epic pour un projet.',inputSchema:{projectId:id,epic:epicData}},({projectId,epic})=>call('POST','/'+projectId+'/epics',epic));
-server.registerTool('update_epic',{description:'Modifier l’objectif, les critères ou la priorité d’un epic.',inputSchema:{projectId:id,epicId:id,expectedRevision:revision,changes:epicData.partial()}},({projectId,epicId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/epics/'+epicId,{...changes,expectedRevision}));
+const epicData=z.strictObject({name:title,goal:details.optional(),criteria:details.optional(),priority:z.enum(priorities).optional(),stage:z.enum(epicStages).optional().describe('backlog : US gardée pour plus tard, pas encore engagée ; active (défaut) : US engagée.')});
+server.registerTool('create_epic',{description:'Créer un epic (US) pour un projet. stage=backlog pour une US seulement au backlog.',inputSchema:{projectId:id,epic:epicData}},({projectId,epic})=>call('POST','/'+projectId+'/epics',epic));
+server.registerTool('update_epic',{description:'Modifier l’objectif, les critères, la priorité ou l’état (backlog/active) d’un epic. Passer en backlog est refusé tant qu’un ticket engagé n’est pas terminé.',inputSchema:{projectId:id,epicId:id,expectedRevision:revision,changes:epicData.partial()}},({projectId,epicId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/epics/'+epicId,{...changes,expectedRevision}));
 const taskData=z.strictObject({
   name:title,epicId:id.nullable().optional(),description:details.optional(),criteria:details.optional(),evidence:details.optional(),
-  nextAction:details.optional(),priority:z.enum(priorities).optional(),status:z.enum(stages).optional(),
+  nextAction:details.optional(),priority:z.enum(priorities).optional(),status:z.enum(stages).optional().describe('backlog : idée gardée au backlog, pas encore prise en ticket. todo par défaut, sauf dans un epic au backlog.'),
   assignee:short.optional(),version:short.optional(),blocked:z.boolean().optional(),needsDecision:z.boolean().optional(),
 });
-server.registerTool('create_task',{description:'Ajouter une tâche au backlog, avec ou sans epic.',inputSchema:{projectId:id,task:taskData}},({projectId,task})=>call('POST','/'+projectId+'/tasks',task));
+server.registerTool('create_task',{description:'Ajouter une tâche, avec ou sans epic. Utiliser status=backlog pour une idée pas encore prise en ticket.',inputSchema:{projectId:id,task:taskData}},({projectId,task})=>call('POST','/'+projectId+'/tasks',task));
 server.registerTool('read_task_history',{description:'Consulter les modifications d’une tâche, leurs auteurs et leur date.',inputSchema:{projectId:id,taskId:id,page:z.number().int().min(0).max(1000).optional()},annotations:{readOnlyHint:true}},({projectId,taskId,page})=>call('GET','/'+projectId+'/tasks/'+taskId+'/history?page='+(page??0)));
 server.registerTool('update_task',{description:'Actualiser une tâche, sa prochaine action, son statut et les preuves. Une revue humaine ne peut pas être ajoutée par un assistant.',inputSchema:{projectId:id,taskId:id,expectedRevision:revision,changes:taskData.partial()}},({projectId,taskId,changes,expectedRevision})=>call('PATCH','/'+projectId+'/tasks/'+taskId,{...changes,expectedRevision}));
 server.registerTool('record_memory',{description:'Consigner une décision, un constat ou un blocage avec sa source.',inputSchema:{projectId:id,kind:z.enum(['decision','finding','blocker']),title,notes:details.min(1),source:details.optional()}},({projectId,...entry})=>{const actor=resolveActor();return call('POST','/'+projectId+'/memory',{...entry,author:actor||'Assistant MCP'},actor);});

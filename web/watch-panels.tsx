@@ -103,7 +103,7 @@ export function ScheduledReportsPanel({projects,api,follow}:{projects:Project[];
           {item.latest.projects.length===0&&<p>Aucun projet actif dans le périmètre.</p>}
           {item.latest.projects.map(p=><div className="repo-row" key={p.id}><div>
             <a href={projectPath(p.id)} onClick={follow}>{p.name}</a>
-            <p>{p.todo} à faire · {p.active} en cours ou en revue · {p.completed} terminé(s)</p>
+            <p>{p.backlog?p.backlog+' au backlog · ':''}{p.todo} à faire · {p.active} en cours ou en revue · {p.completed} terminé(s)</p>
             {p.nextAction&&<p>Ensuite : {p.nextAction}</p>}
             {p.blocked.length>0&&<p>Blocages : {p.blocked.join('; ')}</p>}
             {p.decisions.length>0&&<p>Décisions : {p.decisions.join('; ')}</p>}

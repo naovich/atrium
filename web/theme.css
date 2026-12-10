@@ -55,6 +55,7 @@ p,small { @apply text-muted; }
 .login form { display:grid; gap:1rem; margin-top:.7rem; }
 .login form button { justify-self:start; }
 .metrics,.split,.field-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
+.metrics { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .metrics strong { @apply block text-3xl font-semibold; }
 .metrics span { @apply text-muted; }
 .primary,.soft,.quiet { @apply rounded-control px-3.5 py-2.5 font-semibold; min-height:42px; }
@@ -75,6 +76,10 @@ p,small { @apply text-muted; }
 .preserve { white-space:pre-wrap; overflow-wrap:anywhere; }
 .board,.backlog,.task-list { display:grid; gap:1rem; }
 .board { grid-template-columns:repeat(4,minmax(0,1fr)); align-items:start; }
+.board.with-backlog { grid-template-columns:repeat(5,minmax(0,1fr)); }
+.backlog-ideas { margin-top:1rem; }
+.backlog-ideas > summary { @apply text-muted; cursor:pointer; margin-bottom:.75rem; }
+.epic-backlog { border-style:dashed; }
 .board-filter .field { max-width:18rem; }
 .board-filter .mobile-board-status,.mobile-board-empty { display:none; }
 .column { @apply bg-panel border border-line rounded-card p-3; min-height:19rem; border-top:3px solid var(--ui-text-muted); }
@@ -106,7 +111,7 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
 .dialog-head { @apply border-b border-line; }
 .dialog-foot { @apply border-t border-line; justify-content:flex-end; }
 .dialog-body { @apply px-5 py-4; display:grid; gap:.9rem; overflow:auto; min-height:0; min-width:0; }
-@media(max-width:1030px){ .board{ grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:1030px){ .board,.board.with-backlog{ grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:900px){
   .app{ grid-template-columns:minmax(0,1fr); }
   .sidebar{ height:auto;position:static;border-right:0;border-bottom:1px solid var(--ui-border);gap:.6rem;min-width:0; }
@@ -128,7 +133,7 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
   .main{ padding:.9rem;gap:1rem; }
   h1{ font-size:clamp(1.55rem,7vw,2rem); }
   .panel,.column{ padding:.8rem; }
-  .split,.field-grid,.board{ grid-template-columns:minmax(0,1fr); }
+  .split,.field-grid,.board,.board.with-backlog{ grid-template-columns:minmax(0,1fr); }
   .column{ min-height:0; }
   .board-filter{ display:grid;gap:.65rem; }
   .board-filter .field{ max-width:none; }
