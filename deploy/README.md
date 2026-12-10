@@ -59,3 +59,19 @@ Le script :
    Contacter l’admin si l’app ne revient pas en état sain.
 
 Pour connecter une IA à l’instance, voir [Assistants IA](../README.md#assistants-ia).
+
+## Secours sans GitHub Actions
+
+Si GitHub Actions ne peut pas s’exécuter (par exemple un blocage de facturation),
+le propriétaire peut, **avec son accord explicite à chaque fois**, lancer
+`deploy/deploy-from-mac.sh` depuis une copie propre de `main` sur sa machine.
+Le script construit et publie l’image du commit exact sur GHCR, puis exécute
+le même `deploy-from-github.sh` via SSH sous le compte `deploy` : mêmes
+vérifications, même sauvegarde PostgreSQL avant migration, même contrôle et
+même retour à l’image précédente en cas d’échec.
+
+Prérequis : Docker avec `buildx`, `jq`, une clé SSH autorisée pour
+`deploy@<hôte>`, la clé d’hôte déjà connue dans `~/.ssh/known_hosts`, et un jeton
+GitHub `write:packages`. Variables : `ATRIUM_SSH_HOST`, `GHCR_TOKEN`, et au besoin
+`ATRIUM_SSH_KEY` et `GHCR_USER`. Le jeton reste dans l’environnement ; il n’est
+jamais écrit dans le dépôt.
