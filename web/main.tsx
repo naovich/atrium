@@ -1,7 +1,8 @@
 import { AgentKeys } from './agent-keys';
+import { AttachmentList, ImagePicker, uploadImages } from './attachments';
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { epicStageLabels, epicStages, isCommitted, priorities, stages, stageLabels, type Access, type AlertFeed, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
+import { epicStageLabels, epicStages, isCommitted, priorities, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type Task, type TaskAuditEvent, type TaskChangeValue, type Workspace } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
 import { draftPath, projectPath, readRoute, type View } from '../shared/navigation';
@@ -34,7 +35,7 @@ function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
   return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Relu par':'Changements demandés par'} {review.reviewer}</span>;
 }
 type HistoryPage={entries:TaskAuditEvent[];hasMore:boolean};
-const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',reviewer:'Relecteur déclaré',verdict:'Avis'};
+const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',reviewer:'Relecteur déclaré',verdict:'Avis',image:'Image',reviewImage:'Image de revue'};
 const auditSource={local:'Local',owner_key:'Clé propriétaire',assistant:'IA',human:'Humain'};
 function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;revision:Workspace;epics:Epic[]}){
   const [open,setOpen]=useState(false),[page,setPage]=useState(0),[result,setResult]=useState<HistoryPage|null>(null),[error,setError]=useState('');
@@ -91,7 +92,7 @@ function TaskCode({code}:{code:string}){
     {notice&&<span className="task-code-notice" role="status">{notice}</span>}
   </div>;
 }
-function Dialog({editor,workspace,projects,close,submit,error,busy,access}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean;access:Access|null}){
+function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerKey,removeImage}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean;access:Access|null;ownerKey:string;removeImage:(item:Attachment)=>Promise<void>}){
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     const dialog=ref.current;
@@ -104,6 +105,7 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access}:{edit
     };
   },[]);
   const readOnly=access?.role==='reader';
+  const taskImages=editor.kind==='task'&&editor.item?workspace?.attachments.filter(a=>a.taskId===editor.item!.id&&!a.reviewId)??[]:[];
   const name=readOnly?'Consulter la tâche':editor.kind==='project'?(editor.item?'Modifier le projet':editor.parentId?'Nouveau sous-projet':'Nouveau projet'):editor.kind==='epic'?(editor.item?'Modifier l’epic':'Nouvel epic'):editor.kind==='epicCompletion'?(editor.item.closedAt?'Rouvrir l’épic':'Terminer l’épic'):editor.kind==='task'?(editor.item?'Modifier la tâche':'Nouvelle tâche'):editor.kind==='review'?'Consigner une revue humaine':editor.item?'Corriger la note':'Ajouter à la mémoire';
   return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();if(!busy)close();}}>
     <form onSubmit={submit} className="dialog-form">
@@ -153,6 +155,8 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access}:{edit
           <Field label="Commit ou version du livrable" name="version" value={editor.item?.version}/>
           <Field label="Prochaine action" name="nextAction" value={editor.item?.nextAction}/>
           <div className="check-row"><label><input type="checkbox" name="blocked" defaultChecked={editor.item?.blocked}/> Bloquée</label><label><input type="checkbox" name="needsDecision" defaultChecked={editor.item?.needsDecision}/> À valider</label></div>
+          {workspace&&<AttachmentList projectId={workspace.project.id} items={taskImages} ownerKey={ownerKey} onDelete={readOnly?undefined:removeImage}/>}
+          {!readOnly&&<ImagePicker existing={taskImages.length} label="Ajouter une image"/>}
         </>}
         {editor.kind==='review'&&<>
           <p>Cette revue n’est pas nécessaire pour terminer la tâche.</p>
@@ -160,6 +164,7 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access}:{edit
           <Field label="Version relue (commit, tag ou référence)" name="version" value={editor.item.version} required/>
           <Select label="Avis" name="verdict"><option value="approved">Validée</option><option value="changes">Changements demandés</option></Select>
           <Field label="Remarques" name="notes" wide/>
+          <ImagePicker label="Joindre des captures"/>
         </>}
         {editor.kind==='memory'&&<>
           <Select label="Type" name="kind" value={editor.item?.kind}>{Object.entries(kindLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}</Select>
@@ -383,6 +388,16 @@ function App(){
     return ()=>cancelAnimationFrame(frame);
   },[route,workspace]);
   function edit(value:Editor){setEditError('');setEditor(value);}
+  async function removeImage(item:Attachment){
+    if(!workspace)return;
+    const id=workspace.project.id;
+    setEditError('');
+    try{
+      await api('/projects/'+id+'/attachments/'+item.id,'DELETE');
+      const fresh=await api<Workspace>('/projects/'+id);
+      if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);
+    }catch(e){setEditError((e as Error).message);}
+  }
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); if(!editor||busy||!writable)return;
     const d=new FormData(e.currentTarget); const f=(...keys:string[])=>Object.fromEntries(keys.map(k=>[k,str(d,k)]));
@@ -406,6 +421,7 @@ function App(){
       path+='/memory'+(editor.item?'/'+editor.item.id:'');method=editor.item?'PATCH':'POST';
       body=editor.item?{...f('kind','title','notes','source'),expectedRevision:editor.item.revision}:{...f('kind','title','notes','source','author'),...(!owner?{author:access?.name}:{})};
     }
+    const images=(editor.kind==='task'||editor.kind==='review')?(d.getAll('images') as File[]).filter(file=>file instanceof File&&file.size>0):[];
     setBusy(true);setEditError('');
     let saved:{id:string};
     try{saved=await api(path,method,body);}catch(e){
@@ -416,6 +432,11 @@ function App(){
         try{const fresh=await api<Workspace>('/projects/'+id);if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);}catch{ /* keep edit error */ }
       }
       return;
+    }
+    if(images.length&&workspace){
+      const target='/projects/'+workspace.project.id+(editor.kind==='review'?'/reviews/':'/tasks/')+saved.id;
+      const failures=await uploadImages(target,images,key);
+      if(failures.length)setError((editor.kind==='review'?'Revue enregistrée':'Ticket enregistré')+', mais certaines images n’ont pas été envoyées. '+failures.join(' · '));
     }
     setEditor(null);setBusy(false);setReport(null);
     try{
@@ -593,7 +614,7 @@ function App(){
       <TaskCode code={t.code}/>
       <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{taskCaption(t.name,t.code)}</button>
       {t.nextAction&&<p>{t.nextAction}</p>}
-      <div className="tags">{t.status==='backlog'&&<span className="badge">Backlog</span>}{t.blocked&&<span className="badge warning">Bloquée</span>}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}</div>
+      <div className="tags">{t.status==='backlog'&&<span className="badge">Backlog</span>}{t.blocked&&<span className="badge warning">Bloquée</span>}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}{(()=>{const n=workspace.attachments.filter(a=>a.taskId===t.id&&!a.reviewId).length;return n>0&&<span className="badge">{n} image{n>1?'s':''}</span>;})()}</div>
       <footer><span>{t.assignee||pLabels[t.priority]}</span>{canReview&&<button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button>}</footer>
       {view==='board'&&writable&&<label className="field">Déplacer vers<select aria-label={'Déplacer '+t.name} value={t.status} disabled={movingTask!==null} onChange={e=>void moveTask(t,e.target.value as Stage)}>
         {stages.map(stage=><option key={stage} value={stage}>{stageLabels[stage]}</option>)}
@@ -608,7 +629,8 @@ function App(){
           onClick={()=>{if(order.next)void reorder(t,order.next,'down');}}>↓ Descendre</button>
       </div>}
       <TaskHistory task={t} revision={workspace} epics={workspace.epics} ownerKey={key}/>
-      {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><p key={r.id}>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>)}</details>}
+      {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><div key={r.id}><p>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>
+        <AttachmentList projectId={workspace.project.id} items={workspace.attachments.filter(a=>a.reviewId===r.id)} ownerKey={key} label="Captures de la revue"/></div>)}</details>}
     </article>;
   }
 
@@ -778,7 +800,7 @@ function App(){
         </section>}
       </>}
     </main>
-    {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy} access={access}/>}
+    {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy} access={access} ownerKey={key} removeImage={removeImage}/>}
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

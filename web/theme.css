@@ -111,6 +111,20 @@ dialog::backdrop { background:rgb(8 15 24 / 75%); }
 .dialog-head { @apply border-b border-line; }
 .dialog-foot { @apply border-t border-line; justify-content:flex-end; }
 .dialog-body { @apply px-5 py-4; display:grid; gap:.9rem; overflow:auto; min-height:0; min-width:0; }
+.attachments { @apply text-sm; display:grid; gap:.5rem; }
+.attachments > p { @apply font-semibold; }
+.attachments ul,.image-picker ul { display:grid; grid-template-columns:repeat(auto-fill,minmax(7.5rem,1fr)); gap:.6rem; }
+.attachment { @apply text-xs text-muted; display:grid; gap:.25rem; min-width:0; }
+.attachment img,.attachment-placeholder { @apply rounded-control border border-line bg-canvas; width:100%; height:5.5rem; object-fit:cover; }
+.attachment img[role="button"] { cursor:zoom-in; }
+.attachment-placeholder { display:grid; place-items:center; text-align:center; }
+.attachment-meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.image-picker { @apply rounded-control border border-dashed border-line text-sm text-muted p-3; display:grid; gap:.6rem; }
+.image-picker.over { border-color:var(--ui-accent); background:var(--ui-surface-raised, transparent); }
+.image-picker-head { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .8rem; }
+dialog.image-zoom { width:min(96vw,1400px); max-height:94dvh; }
+dialog.image-zoom img { display:block; max-width:100%; max-height:calc(94dvh - 4rem); margin:auto; object-fit:contain; }
+.review-log .attachments { margin-top:.4rem; }
 @media(max-width:1030px){ .board,.board.with-backlog{ grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:900px){
   .app{ grid-template-columns:minmax(0,1fr); }

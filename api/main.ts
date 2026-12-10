@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { draftRoute, projectRoute } from '../shared/navigation';
 import { AtriumController, AccessGuard } from './projects';
+import { AttachmentsController, attachmentUpload } from './attachments';
 import { Storage } from './storage';
 import { GitHub, GitHubController, WebhookController } from './github';
 import { Alerts } from './alerts';
@@ -22,7 +23,7 @@ import { AlertsController } from './alerts.controller';
 @Controller('health')
 class HealthController { @Get() ready(){return {status:'ok'};} }
 
-@Module({ controllers:[AgentKeysController,DraftsController,HealthController,SessionController,AtriumController,GitHubController,GitHubAppController,WebhookController,AlertsController,TargetedWatchController,ReportScheduleController], providers:[Storage,AccessGuard,DraftAccessGuard,GitHub,GitHubApp,Alerts,TargetedWatch] })
+@Module({ controllers:[AttachmentsController,AgentKeysController,DraftsController,HealthController,SessionController,AtriumController,GitHubController,GitHubAppController,WebhookController,AlertsController,TargetedWatchController,ReportScheduleController], providers:[Storage,AccessGuard,DraftAccessGuard,GitHub,GitHubApp,Alerts,TargetedWatch] })
 class AtriumModule {}
 
 async function start() {
@@ -31,7 +32,7 @@ async function start() {
   app.getHttpAdapter().getInstance().disable('x-powered-by');
   const acceptsGitHubForm = localOrigin() !== null;
   const contentSecurityPolicy = [
-    "default-src 'self'", "script-src 'self'", "style-src 'self'",
+    "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob:",
     "connect-src 'self'", "object-src 'none'", "frame-ancestors 'none'",
     "base-uri 'self'", "form-action 'self'" + (acceptsGitHubForm ? ' https://github.com' : ''),
   ].join('; ');
@@ -45,6 +46,8 @@ async function start() {
   const jsonRequest=(req:{headers:{'content-type'?:string}})=>/^application\/json(?:\s*;|$)/iu.test(req.headers['content-type']??'');
   app.useBodyParser('json',{limit:'1mb',type:req=>draftRequest(req)&&jsonRequest(req)});
   app.useBodyParser('json',{limit:'100kb',type:req=>!draftRequest(req)&&jsonRequest(req)});
+  // Images are sent raw (not JSON); the controller checks their real format and the 5 Mo limit.
+  app.useBodyParser('raw',{limit:'5mb',type:req=>attachmentUpload(req.url??'')});
   const db=await app.get(Storage).db;
   await db.execute(sql`select 1`);
   if(process.env.ATRIUM_SERVE_WEB==='true'){

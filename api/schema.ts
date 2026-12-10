@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, index, integer, jsonb, pgEnum, pgSequence, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { boolean, check, customType, index, integer, jsonb, pgEnum, pgSequence, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { epicStages, priorities, stages, type TaskAuditKind, type TaskAuditSource, type TaskChange, type MemorySnapshot } from '../shared/model';
 
 import type { ProjectReport } from '../shared/report';
@@ -54,6 +54,19 @@ export const reviews = pgTable('reviews', {
   reviewer:text('reviewer').notNull(), verdict:verdict('verdict').notNull(), version:text('version').notNull(),
   notes:text('notes').default('').notNull(), createdAt:time(),
 }, t=>[index('reviews_task_idx').on(t.taskId)]);
+const bytea=customType<{data:Buffer;driverData:Buffer|Uint8Array}>({
+  dataType(){return 'bytea';},
+  fromDriver(value){return Buffer.from(value);},
+});
+/** Images attached to a task (reviewId null) or to a human review of that task. Stored in PostgreSQL so pg_dump backs them up. */
+export const attachments = pgTable('attachments', {
+  id:uuid('id').defaultRandom().primaryKey(), taskId:uuid('task_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),
+  reviewId:uuid('review_id').references(()=>reviews.id,{onDelete:'cascade'}),
+  name:text('name').notNull(), contentType:text('content_type').notNull(), size:integer('size').notNull(),
+  data:bytea('data').notNull(), author:text('author').notNull(), source:text('source').$type<TaskAuditSource>().notNull(), createdAt:time(),
+}, t=>[index('attachments_task_idx').on(t.taskId),index('attachments_review_idx').on(t.reviewId),
+  check('attachments_type_valid',sql`${t.contentType} in ('image/png','image/jpeg','image/webp','image/gif')`),
+  check('attachments_size_valid',sql`${t.size} > 0 and ${t.size} <= 5242880`)]);
 export const projectMemory = pgTable('project_memory', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
   kind:memoryKind('kind').notNull(), title:text('title').notNull(), notes:text('notes').notNull(),
