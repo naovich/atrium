@@ -33,11 +33,10 @@ test('comptes humains limités et attribution des changements',async ({request})
   expect((await request.patch(task,{headers:agent,data:{description:'Modification IA périmée',expectedRevision:t.revision}})).status()).toBe(409);
 
   const review={reviewer:'Nom déclaré mais ignoré',version:'test-v1',verdict:'approved'};
-  expect((await request.post(task+'/reviews',{headers:agent,data:review})).status()).toBe(403);
   expect((await request.post(task+'/reviews',{headers:reader,data:review})).status()).toBe(403);
   const reviewed=await request.post(task+'/reviews',{headers:human,data:review});
   expect(reviewed.status()).toBe(201);
-  expect(await reviewed.json()).toMatchObject({reviewer:'Camille Dupont'});
+  expect(await reviewed.json()).toMatchObject({reviewer:'Camille Dupont',kind:'human'});
   const audit=await (await request.get(task+'/history',{headers:reader})).json();
   expect(audit.entries).toHaveLength(3);
   expect(audit.entries.map((e:{actorName:string;source:string})=>[e.actorName,e.source])).toEqual(Array(3).fill(['Camille Dupont','human']));

@@ -11,6 +11,8 @@ export const epicStageLabels: Record<EpicStage,string> = { backlog:'Au backlog',
 /** Instructions for the assistant, one optional text per phase. Empty phases are omitted. */
 export type PhaseInstructions = Partial<Record<Stage,string>>;
 export const phaseInstructionMax = 4000;
+/** AT-232: an assistant ends a ticket under AI review only with an approved AI review of the current version. */
+export const aiReviewRule='Revue IA : consigne ta revue avec record_ai_review (verdict, version relue, notes, captures), pas dans la preuve. Pour passer à Terminé, il faut une revue IA approuvée sur la version actuelle ; « changements demandés » renvoie le ticket En cours.';
 /** What an assistant must do in a phase: the project instruction, then the ticket's own one as a complement. */
 export interface PhaseGuidance { stage:Stage; label:string; project:string; task:string; imageRequired:boolean; text:string }
 export function phaseGuidance(project:{phaseInstructions:PhaseInstructions;requireReviewImage:boolean},task:{phaseInstructions:PhaseInstructions;status:Stage},stage:Stage=task.status):PhaseGuidance{
@@ -19,7 +21,8 @@ export function phaseGuidance(project:{phaseInstructions:PhaseInstructions;requi
   const parts=[
     fromProject&&'Consigne du projet : '+fromProject,
     fromTask&&'Consigne du ticket : '+fromTask,
-    imageRequired&&'Capture exigée : joins au moins une image au ticket (add_task_image) pendant la revue IA ; le passage à Terminé est refusé sans elle.',
+    imageRequired&&'Capture exigée : joins au moins une image au ticket (add_task_image) ou à ta revue (record_ai_review) pendant la revue IA ; le passage à Terminé est refusé sans elle.',
+    stage==='ai_review'&&aiReviewRule,
   ].filter(Boolean);
   return {stage,label:stageLabels[stage],project:fromProject,task:fromTask,imageRequired,text:parts.join('\n\n')||'Aucune consigne pour cette phase.'};
 }
@@ -34,7 +37,11 @@ export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
 export type TaskAuditSource = 'local' | 'owner_key' | 'assistant' | 'human';
 export type TaskAuditKind = 'created' | 'updated' | 'reviewed';
 export interface TaskAuditEvent { id:string; taskId:string; actorName:string; source:TaskAuditSource; kind:TaskAuditKind; changes:Record<string,TaskChange>; createdAt:string }
-export interface Review { id:string; taskId:string; reviewer:string; verdict:'approved'|'changes'; version:string; notes:string; createdAt:string }
+export const reviewKinds = ['human','ai'] as const;
+export type ReviewKind = typeof reviewKinds[number];
+/** A human review keeps the « Relu par » badge; an AI review (AT-232) is recorded by an assistant under its own name. */
+export interface Review { id:string; taskId:string; reviewer:string; verdict:'approved'|'changes'; version:string; notes:string; createdAt:string; kind:ReviewKind; selfReview:boolean }
+export const reviewKindLabels: Record<ReviewKind,string> = { human:'Revue humaine', ai:'Revue IA' };
 export const attachmentTypes = ['image/png','image/jpeg','image/webp','image/gif'] as const;
 export type AttachmentType = typeof attachmentTypes[number];
 export const attachmentMaxBytes = 5*1024*1024;

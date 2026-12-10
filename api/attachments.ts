@@ -3,7 +3,7 @@ import { and, count, eq, getTableColumns, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { attachmentMaxBytes, attachmentMaxCount, type AttachmentType } from '../shared/model';
 import { sniffImage } from '../shared/image';
-import { AccessGuard, auditFields, HumanEdit, HumanOnly, type Actor } from './projects';
+import { AccessGuard, auditFields, HumanEdit, type Actor } from './projects';
 import { attachments, reviews, taskAudit, tasks } from './schema';
 import { Storage } from './storage';
 
@@ -26,6 +26,8 @@ export function attachmentName(raw:unknown,type:AttachmentType){
 }
 /** Paths whose body is a raw image (see main.ts). */
 export const attachmentUpload=(url:string)=>/^\/api\/projects\/[^/?]+\/(?:tasks|reviews)\/[^/?]+\/attachments(?:\?|$)/iu.test(url);
+
+const ownAiReview=(review:{kind:string;reviewer:string},name:string)=>review.kind==='ai'&&review.reviewer===name;
 
 @Controller('projects')
 @UseGuards(AccessGuard)
@@ -56,13 +58,15 @@ export class AttachmentsController {
     @Body() body:unknown,@Query('name') name:unknown,@Req() req:Request){
     return this.upload(id(projectId),id(taskId),null,body,name,req);
   }
+  /** A person adds images to a human review; an assistant only to its own AI review (AT-232). */
   @HumanEdit()
-  @HumanOnly()
   @Post(':projectId/reviews/:reviewId/attachments') async addReviewImage(@Param('projectId') projectId:string,@Param('reviewId') reviewId:string,
     @Body() body:unknown,@Query('name') name:unknown,@Req() req:Request){
-    const [review]=await (await this.storage.db).select({taskId:reviews.taskId}).from(reviews).innerJoin(tasks,eq(tasks.id,reviews.taskId))
+    const [review]=await (await this.storage.db).select({taskId:reviews.taskId,kind:reviews.kind,reviewer:reviews.reviewer}).from(reviews).innerJoin(tasks,eq(tasks.id,reviews.taskId))
       .where(and(eq(reviews.id,id(reviewId)),eq(tasks.projectId,id(projectId))));
     if(!review)throw new NotFoundException('Revue introuvable.');
+    if(req.actor.kind==='assistant'?!ownAiReview(review,req.actor.name):review.kind!=='human')
+      throw new ForbiddenException(req.actor.kind==='assistant'?'Une IA ne peut joindre des images qu’à sa propre revue IA.':'Les images d’une revue IA sont jointes par l’IA qui l’a consignée.');
     return this.upload(id(projectId),review.taskId,id(reviewId),body,name,req);
   }
   private async find(projectId:string,attachmentId:string,withData:boolean){
@@ -83,9 +87,13 @@ export class AttachmentsController {
   @HumanEdit()
   @Delete(':projectId/attachments/:attachmentId') async removeImage(@Param('projectId') projectId:string,@Param('attachmentId') attachmentId:string,@Req() req:Request){
     const row=await this.find(projectId,attachmentId,false);
-    // An assistant may manage ticket images, never the images of a human review.
-    if(row.reviewId&&req.actor.kind==='assistant')throw new ForbiddenException('Une IA ne peut pas modifier les images d’une revue humaine.');
     const db=await this.storage.db;
+    // An assistant may manage ticket images and those of its own AI review, never the images of a human review.
+    if(row.reviewId&&req.actor.kind==='assistant'){
+      const [review]=await db.select({kind:reviews.kind,reviewer:reviews.reviewer}).from(reviews).where(eq(reviews.id,row.reviewId));
+      if(!review||!ownAiReview(review,req.actor.name))
+        throw new ForbiddenException(review?.kind==='ai'?'Une IA ne peut retirer que les images de sa propre revue IA.':'Une IA ne peut pas modifier les images d’une revue humaine.');
+    }
     await db.transaction(async tx=>{
       const [removed]=await tx.delete(attachments).where(eq(attachments.id,row.id)).returning({id:attachments.id});
       if(!removed)throw new NotFoundException('Image introuvable.');
