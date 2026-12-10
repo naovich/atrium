@@ -42,4 +42,9 @@ test('la colonne « À faire » affiche d’abord les tickets les plus urgents',
   await page.getByRole('combobox',{name:'Priorité'}).selectOption('high');
   await page.getByRole('button',{name:'Enregistrer'}).click();
   await expect(todo).toHaveText(['Basse A','Haute C','Haute E','Normale D','Normale B']);
+
+  // Same order on mobile with the « À faire » status filter.
+  await page.setViewportSize({width:390,height:844});
+  await page.getByLabel('Filtrer par statut').selectOption('todo');
+  await expect(todo).toHaveText(['Basse A','Haute C','Haute E','Normale D','Normale B']);
 });
