@@ -53,6 +53,12 @@ function PhaseInstructionsPanel({project}:{project:Project}){
 function Select({label,name,value,children}:{label:string;name:string;value?:string;children:ReactNode}){
   return <label className="field">{label}<select name={name} defaultValue={value}>{children}</select></label>;
 }
+// AT-212: in « À faire », the most urgent tickets come first; equal priorities keep the backlog order.
+function boardColumn(tasks:Task[],stage:Stage){
+  const column=tasks.filter(t=>t.status===stage);
+  if(stage!=='todo')return column;
+  return column.sort((a,b)=>priorities.indexOf(a.priority)-priorities.indexOf(b.priority)||a.sortOrder-b.sortOrder||(a.id<b.id?-1:a.id>b.id?1:0));
+}
 function PriorityField({value}:{value?:string}){ return <Select label="Priorité" name="priority" value={value??'normal'}>{priorities.map(p=><option key={p} value={p}>{pLabels[p]}</option>)}</Select>; }
 function ReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
   const review = workspace.reviews.find(r=>r.taskId===task.id);
@@ -768,7 +774,7 @@ function App(){
             data-mobile-hidden={stageFilter!=='all'&&stageFilter!==s}
             onDragOver={e=>{if(draggedTask.current){e.preventDefault();e.dataTransfer.dropEffect='move';setDropTarget(s);}}}
             onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setDropTarget(current=>current===s?null:current);}}
-            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{relevant.filter(t=>t.status===s).map(t=>drawTask(t))}
+            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{boardColumn(relevant,s).map(t=>drawTask(t))}
             {stageFilter===s&&!relevant.some(t=>t.status===s)&&<p className="empty mobile-board-empty" role="status">Aucun ticket avec ces filtres.</p>}
           </section>)}</div>
         </>}
