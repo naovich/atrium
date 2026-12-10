@@ -51,6 +51,11 @@ test('HTTPS owner session and live scoped assistant key lifecycle',async({browse
     expect(security['content-security-policy']).toContain("frame-ancestors 'none'");
     expect(security['content-security-policy']).toContain("form-action 'self'");
     expect(security['content-security-policy']).not.toMatch(/github|unsafe-inline|unsafe-eval/);
+    for(const [path,type] of [['/favicon.svg','image/svg+xml'],['/favicon.ico','image/'],['/apple-touch-icon.png','image/png']]){
+      const icon=await stranger.request.get(path);
+      expect(icon.status(),path).toBe(200);
+      expect(icon.headers()['content-type'],path).toContain(type);
+    }
     await page.getByLabel('Clé d’accès',{exact:true}).fill(bootstrap);
     await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
     await expect(page.getByRole('heading',{name:'Portefeuille de projets'})).toBeVisible();
