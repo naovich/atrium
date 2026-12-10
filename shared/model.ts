@@ -11,8 +11,8 @@ export const epicStageLabels: Record<EpicStage,string> = { backlog:'Au backlog',
 /** Instructions for the assistant, one optional text per phase. Empty phases are omitted. */
 export type PhaseInstructions = Partial<Record<Stage,string>>;
 export const phaseInstructionMax = 4000;
-/** AT-232: an assistant ends a ticket under AI review only with an approved AI review of the current version. */
-export const aiReviewRule='Revue IA : consigne ta revue avec record_ai_review (verdict, version relue, notes, captures), pas dans la preuve. Pour passer à Terminé, il faut une revue IA approuvée sur la version actuelle ; « changements demandés » renvoie le ticket En cours.';
+/** AT-232/AT-233: an assistant ends a ticket, from any phase, only with an approved AI review of the current version. */
+export const aiReviewRule='Revue IA : consigne ta revue avec record_ai_review (verdict, version relue, notes, captures), pas dans la preuve. Une IA ne termine un ticket, quelle que soit sa phase, qu’avec une revue IA approuvée de la version actuelle, consignée depuis le dernier passage En cours ou En revue IA ; « changements demandés » renvoie le ticket En cours.';
 /** What an assistant must do in a phase: the project instruction, then the ticket's own one as a complement. */
 export interface PhaseGuidance { stage:Stage; label:string; project:string; task:string; imageRequired:boolean; text:string }
 export function phaseGuidance(project:{phaseInstructions:PhaseInstructions;requireReviewImage:boolean},task:{phaseInstructions:PhaseInstructions;status:Stage},stage:Stage=task.status):PhaseGuidance{
@@ -22,7 +22,7 @@ export function phaseGuidance(project:{phaseInstructions:PhaseInstructions;requi
     fromProject&&'Consigne du projet : '+fromProject,
     fromTask&&'Consigne du ticket : '+fromTask,
     imageRequired&&'Capture exigée : joins au moins une image au ticket (add_task_image) ou à ta revue (record_ai_review) pendant la revue IA ; le passage à Terminé est refusé sans elle.',
-    stage==='ai_review'&&aiReviewRule,
+    (stage==='doing'||stage==='ai_review')&&aiReviewRule,
   ].filter(Boolean);
   return {stage,label:stageLabels[stage],project:fromProject,task:fromTask,imageRequired,text:parts.join('\n\n')||'Aucune consigne pour cette phase.'};
 }

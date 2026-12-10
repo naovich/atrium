@@ -94,7 +94,7 @@ test('consignes par phase : écriture par l’IA, consigne renvoyée et capture 
 
 test('sans consigne ni capture exigée, le comportement est inchangé',async ({request})=>{
   await patchProject(request,owner,{requireReviewImage:false,phaseInstructions:{doing:'',ai_review:''}});
-  const task=await (await request.post(path+'/tasks',{headers:agent,data:{name:'Ticket simple',criteria:'c',evidence:'e',status:'done'}})).json();
+  const task=await (await request.post(path+'/tasks',{headers:human,data:{name:'Ticket simple',criteria:'c',evidence:'e',status:'done'}})).json();
   expect(task.status).toBe('done');
   expect(task.phaseInstructions).toEqual({});
   expect(task.guidance).toMatchObject({stage:'done',text:'Aucune consigne pour cette phase.'});
@@ -116,7 +116,9 @@ test('pont MCP : écrire les consignes et les recevoir avec read_task et update_
     const moved=text(await client.callTool({name:'update_task',arguments:{projectId,taskId:task.id,expectedRevision:task.revision,changes:{status:'doing'}}}));
     expect(moved.guidance).toMatchObject({stage:'doing',project:'Écrire le plan dans le ticket.',task:'Commencer par le test.'});
     const read=text(await client.callTool({name:'read_task',arguments:{projectId,taskId:task.id}}));
-    expect(read.guidance.text).toBe('Consigne du projet : Écrire le plan dans le ticket.\n\nConsigne du ticket : Commencer par le test.');
+    // AT-233 : en cours, la guidance rappelle aussi la revue IA exigée avant Terminé.
+    expect(read.guidance.text.startsWith('Consigne du projet : Écrire le plan dans le ticket.\n\nConsigne du ticket : Commencer par le test.\n\nRevue IA : ')).toBe(true);
+    expect(read.guidance.text).toContain('record_ai_review');
     const {tools}=await client.listTools();
     expect(tools.find(t=>t.name==='update_task')?.description).toContain('guidance');
   }finally{await client.close();}

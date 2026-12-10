@@ -450,6 +450,8 @@ export class AtriumController {
     const [saved,project]=await db.transaction(async tx=>{
       const project=await this.lockBacklog(tx,id);
       await this.checkReviewImage(tx,project,req.actor,null,data.status);
+      if(req.actor.kind==='assistant'&&data.status==='done')
+        throw new BadRequestException('Une IA ne crée pas un ticket déjà terminé : crée-le, consigne une revue IA approuvée (record_ai_review), puis termine-le.');
       const code=importedTaskCode(data.name);
       if(data.status===undefined&&data.epicId){
         const [epic]=await tx.select({stage:epics.stage}).from(epics).where(and(eq(epics.id,data.epicId),eq(epics.projectId,id)));
@@ -634,16 +636,17 @@ export class AtriumController {
       sql`${taskAudit.changes}->'status'->>'after' in ('doing','ai_review')`,sql`${taskAudit.createdAt} >= coalesce(${started}, '-infinity'::timestamptz)`));
     return rows.map(r=>r.name);
   }
-  /** AT-232: an assistant ends a ticket under AI review only with an approved AI review of the current version, recorded during this review. */
+  /** AT-232/AT-233: an assistant ends a ticket, from any phase, only with an approved AI review of the current version recorded in this work cycle. */
   private async checkAiReview(tx:ProjectTransaction,actor:Actor,current:typeof tasks.$inferSelect,next:{status?:Stage;version?:string}){
-    if(actor.kind!=='assistant'||next.status!=='done'||current.status!=='ai_review')return;
+    if(actor.kind!=='assistant'||next.status!=='done'||current.status==='done')return;
     const version=next.version??current.version;
-    const entered=sql`(select max(${taskAudit.createdAt}) from ${taskAudit} where ${taskAudit.taskId} = ${current.id} and ${taskAudit.changes}->'status'->>'after' = 'ai_review')`;
+    // The cycle starts when the ticket last went back to En cours, or entered En revue IA if that is later.
+    const started=sql`(select max(${taskAudit.createdAt}) from ${taskAudit} where ${taskAudit.taskId} = ${current.id} and ${taskAudit.changes}->'status'->>'after' in ('doing','ai_review'))`;
     const [latest]=await tx.select({verdict:reviews.verdict,version:reviews.version}).from(reviews)
-      .where(and(eq(reviews.taskId,current.id),eq(reviews.kind,'ai'),sql`${reviews.createdAt} >= coalesce(${entered}, '-infinity'::timestamptz)`))
+      .where(and(eq(reviews.taskId,current.id),eq(reviews.kind,'ai'),sql`${reviews.createdAt} >= coalesce(${started}, '-infinity'::timestamptz)`))
       .orderBy(desc(reviews.createdAt)).limit(1);
     const what=version?'la version '+version:'la version actuelle';
-    if(!latest)throw new BadRequestException('Pour terminer un ticket En revue IA, consigne d’abord une revue IA approuvée de '+what+' (record_ai_review), pas seulement une preuve.');
+    if(!latest)throw new BadRequestException('Pour terminer ce ticket, une IA doit d’abord consigner une revue IA approuvée de '+what+' (record_ai_review), pas seulement une preuve.');
     if(latest.verdict!=='approved')throw new BadRequestException('La dernière revue IA demande des changements : corrige, puis consigne une nouvelle revue IA approuvée avant de terminer.');
     if(version&&latest.version!==version)throw new BadRequestException('La revue IA approuvée porte sur la version '+latest.version+' et le ticket est en '+version+' : relis la version actuelle avant de terminer.');
   }
