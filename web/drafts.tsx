@@ -113,6 +113,16 @@ function DraftEditor({id,api,follow,navigate,onConverted,onDirty}:Props&{id:stri
     if(remote.projectId)setConverting(false);
     setRemote(null);setStale(false);setError('');
   }
+  function remove(){
+    if(!saved||busy)return;
+    const warning=saved.projectId?'Supprimer définitivement ce brouillon ? Ses notes d’origine seront effacées. Le projet créé depuis ce brouillon reste intact.'
+      :'Supprimer définitivement ce brouillon ? Ses notes seront effacées'+(dirty?', y compris les modifications non enregistrées':'')+'.';
+    if(!window.confirm(warning))return;
+    void run(async signal=>{
+      await apiRef.current('/drafts/'+id,'DELETE',undefined,undefined,signal);
+      if(!signal.aborted)navigate(draftPath(),true);
+    });
+  }
   function convert(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!saved||!canWrite||dirty||!validBrief)return;
@@ -187,5 +197,8 @@ function DraftEditor({id,api,follow,navigate,onConverted,onDirty}:Props&{id:stri
       <div className="actions"><button className="soft" type="button" disabled={busy} onClick={()=>setConverting(false)}>Annuler</button>
         <button className="primary" type="submit" disabled={!canWrite||dirty||!validBrief}>{busy?'Création…':'Confirmer et créer le projet'}</button></div>
     </form>}
+    {saved&&!converting&&<div className="actions draft-delete">
+      <button className="soft danger" type="button" disabled={busy} onClick={remove}>Supprimer le brouillon</button>
+    </div>}
   </section>;
 }

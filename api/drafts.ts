@@ -1,4 +1,4 @@
-import { BadRequestException,Body,CanActivate,ConflictException,Controller,ExecutionContext,ForbiddenException,Get,Injectable,NotFoundException,Param,Patch,Post,Query,Req,UseGuards } from '@nestjs/common';
+import { BadRequestException,Body,CanActivate,ConflictException,Controller,Delete,ExecutionContext,ForbiddenException,Get,Injectable,NotFoundException,Param,Patch,Post,Query,Req,UseGuards } from '@nestjs/common';
 import { createHash,timingSafeEqual } from 'node:crypto';
 import { and,desc,eq,isNull,sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -110,6 +110,13 @@ export class DraftsController {
         .returning({id:projectDrafts.id,revision:projectDrafts.revision});
       return saved;
     });
+  }
+  @Delete(':draftId') async deleteDraft(@Param('draftId') raw:string){
+    const id=parse(uuid,raw);
+    const [deleted]=await(await this.storage.db).delete(projectDrafts).where(eq(projectDrafts.id,id))
+      .returning({id:projectDrafts.id,projectId:projectDrafts.projectId});
+    if(!deleted)throw missing();
+    return {deleted:true,id:deleted.id,projectId:deleted.projectId};
   }
   @Post(':draftId/convert') async convertDraft(@Param('draftId') raw:string,@Body() body:unknown,@Req() req:Request){
     const id=parse(uuid,raw),data=parse(convert,body);
