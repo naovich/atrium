@@ -33,7 +33,7 @@ test('la colonne « À faire » affiche d’abord les tickets les plus urgents',
   // Equal priorities follow the manual backlog order.
   await page.getByRole('link',{name:'Backlog',exact:true}).click();
   await page.getByRole('button',{name:'Monter '+made['Normale D'].code}).click();
-  await expect(page.locator('details.epic').filter({hasText:'Lot unique'}).locator('.task-title')).toHaveText(['Basse A','Normale D','Normale B','Haute E','Basse terminée','Haute terminée']);
+  await expect(page.locator('details.epic').filter({hasText:'Lot unique'}).locator('.task-title')).toHaveText(['Basse A','Normale D','Normale B','Haute E']);// AT-274: done tickets hidden by default
   await page.getByRole('link',{name:'Tâches',exact:true}).click();
   await expect(todo).toHaveText(['Haute C','Haute E','Normale D','Normale B','Basse A']);
 

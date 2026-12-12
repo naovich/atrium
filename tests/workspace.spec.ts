@@ -19,6 +19,8 @@ test('projet sans Git, epic, preuve de fin et revue humaine tardive', async ({pa
   await page.getByLabel('Objectif').fill('Organiser le premier jour.');
   await page.getByRole('button',{name:'Enregistrer'}).click();
   await expect(page.getByText('Organiser le premier jour.')).toBeVisible();
+  // AT-274: the ticket below is created done, which « À faire » would hide.
+  await page.getByRole('group',{name:'Afficher'}).getByText('Tout',{exact:true}).click();
   await page.getByRole('button',{name:'Ajouter une tâche'}).click();
   await page.getByLabel('Titre de la tâche').fill('Confirmer la salle');
   await page.getByLabel('Statut').selectOption('done');

@@ -7,6 +7,7 @@ import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from 
 import { taskCaption } from '../shared/task-code';
 import { boardColumn, isRecencyStage, type ColumnOrder, type RecencyStage } from '../shared/board';
 import { codeMatches, highlightRanges, parseTaskQuery, rankTasks, searchTasks, type TaskQuery } from '../shared/task-search';
+import { backlogFilterLabels, backlogFilters, defaultBacklogFilter, epicPasses, isBacklogFilter, taskPasses, type BacklogFilter } from '../shared/backlog-filter';
 import { draftPath, projectPath, readRoute, type View } from '../shared/navigation';
 import { DraftsView } from './drafts';
 import type { ProjectReport } from '../shared/report';
@@ -30,6 +31,9 @@ function readColumnOrders():Partial<Record<RecencyStage,ColumnOrder>>{
     return Object.fromEntries(Object.entries(saved).filter(([stage,order])=>isRecencyStage(stage as Stage)&&(order==='newest'||order==='oldest'))) as Partial<Record<RecencyStage,ColumnOrder>>;
   }catch{return {};}
 }
+const backlogFilterKey='atrium-backlog-filter';
+const readBacklogFilter=():BacklogFilter=>{const saved=localStorage.getItem(backlogFilterKey);return isBacklogFilter(saved)?saved:defaultBacklogFilter;};
+const plural=(n:number,word:string)=>n+' '+word+(n>1?'s':'');
 function str(data:FormData,key:string){ return String(data.get(key)??'').trim(); }
 
 function Field({label,name,value,wide,required,kind}:{label:string;name:string;value?:string;wide?:boolean;required?:boolean;kind?:string}){
@@ -355,6 +359,11 @@ function App(){
   // AT-264: each recency column keeps its own sort direction in this browser only.
   const [columnOrders,setColumnOrders]=useState<Partial<Record<RecencyStage,ColumnOrder>>>(()=>readColumnOrders());
   useEffect(()=>{localStorage.setItem(columnOrderKey,JSON.stringify(columnOrders));},[columnOrders]);
+  // AT-274: one choice for every project, kept in this browser; finished tickets opened in one epic stay open until the page changes.
+  const [backlogFilter,setBacklogFilter]=useState<BacklogFilter>(readBacklogFilter);
+  useEffect(()=>{localStorage.setItem(backlogFilterKey,backlogFilter);},[backlogFilter]);
+  const [revealedDone,setRevealedDone]=useState<ReadonlySet<string>>(new Set());
+  useEffect(()=>{setRevealedDone(new Set());},[projectId,backlogFilter]);
   const searchable=view==='board'||view==='backlog';
   const taskQuery=useMemo(()=>searchable?parseTaskQuery(taskSearch):null,[searchable,taskSearch]);
   const taskScores=useMemo(()=>taskQuery&&workspace?searchTasks(workspace.tasks,taskQuery):null,[taskQuery,workspace]);
@@ -519,15 +528,26 @@ function App(){
     focusOnRoute.current=false;
     mainRef.current?.focus();
   },[route]);
+  // AT-274: a link to a ticket hidden by the backlog filter shows that ticket's group first.
+  const focusedHash=useRef('');
+  useEffect(()=>{
+    const target=location.hash.slice(1);
+    if(!target||!workspace||view!=='backlog')return;
+    const task=workspace.tasks.find(t=>'task-'+t.id===target);
+    if(task&&!backlogTaskVisible(task))setRevealedDone(current=>new Set(current).add(task.epicId??'none'));
+  },[route,workspace]);
+  useEffect(()=>{focusedHash.current='';},[route]);
   useEffect(()=>{
     const target=location.hash.slice(1);
     if(!target||!workspace)return;
     const frame=requestAnimationFrame(()=>{
       const el=document.getElementById(target);
-      el?.focus({preventScroll:true});el?.scrollIntoView({block:'center'});
+      if(!el||focusedHash.current===location.pathname+location.hash)return;
+      focusedHash.current=location.pathname+location.hash;
+      el.focus({preventScroll:true});el.scrollIntoView({block:'center'});
     });
     return ()=>cancelAnimationFrame(frame);
-  },[route,workspace]);
+  },[route,workspace,revealedDone]);
   function edit(value:Editor){setEditError('');setEditor(value);}
   async function removeImage(item:Attachment){
     if(!workspace)return;
@@ -764,13 +784,23 @@ function App(){
     if(taskScores)return rankTasks(items,taskScores).map(item=>drawTask(item));
     return items.map((item,index)=>drawTask(item,{previous:items[index-1],next:items[index+1]}));
   }
-  function drawBacklogTasks(items:Task[]){
-    const shown=taskScores?items.filter(t=>taskScores.has(t.id)):items;
+  function backlogTaskVisible(t:Task){
+    return taskPasses(t,backlogFilter)||revealedDone.has(t.epicId??'none');
+  }
+  function toggleDone(group:string){
+    setRevealedDone(current=>{const next=new Set(current);if(!next.delete(group))next.add(group);return next;});
+  }
+  function drawBacklogTasks(items:Task[],group:string){
+    const shown=items.filter(t=>backlogTaskVisible(t)&&(!taskScores||taskScores.has(t.id)));
     const tickets=shown.filter(isCommitted),ideas=shown.filter(t=>!isCommitted(t));
+    // AT-274: in « À faire », finished tickets of a listed epic can be shown for that epic only.
+    const done=backlogFilter==='open'&&!taskScores?items.filter(t=>t.status==='done').length:0,revealed=revealedDone.has(group);
     return <>
       {tickets.length>0&&<div className="task-list">{drawTaskList(tickets)}</div>}
-      {ideas.length>0&&<details className="backlog-ideas" key={taskScores?'search':'all'} open={tickets.length===0||!!taskScores}><summary>Au backlog, pas encore pris en ticket ({ideas.length})</summary>
+      {ideas.length>0&&<details className="backlog-ideas" key={(taskScores?'search':'all')+backlogFilter} open={tickets.length===0||!!taskScores||backlogFilter==='backlog'}><summary>Au backlog, pas encore pris en ticket ({ideas.length})</summary>
         <div className="task-list">{drawTaskList(ideas)}</div></details>}
+      {done>0&&<p className="hidden-done"><button type="button" className="text-button" aria-expanded={revealed} onClick={()=>toggleDone(group)}>
+        {revealed?'Masquer les '+plural(done,'ticket')+' terminé'+(done>1?'s':''):plural(done,'ticket')+' terminé'+(done>1?'s':'')+' masqué'+(done>1?'s':'')+' · Afficher'}</button></p>}
     </>;
   }
   function drawTask(t:Task,order?:{previous?:Task;next?:Task}){
@@ -887,21 +917,48 @@ function App(){
           </div>
           {owner&&<button className="text-button" onClick={()=>void toggleArchive()}>{workspace.project.archived?'Désarchiver le projet':'Archiver le projet'}</button>}
         </>}
-        {view==='backlog'&&workspace&&<TaskSearchField value={taskSearch} onChange={setTaskSearch} inputRef={taskSearchInput}
-          onOpen={()=>openSearchResult(workspace.tasks)} status={searchStatus(taskScores?.size??0)}/>}
-        {view==='backlog'&&workspace&&<div className="backlog">
-          {[...workspace.epics].sort((a,b)=>priorities.indexOf(a.priority)-priorities.indexOf(b.priority)).map(ep=>{
-            const tasks=workspace.tasks.filter(t=>t.epicId===ep.id),tickets=tasks.filter(isCommitted);
-            if(taskScores&&!tasks.some(t=>taskScores.has(t.id)))return null;
-            return <details className={'panel epic'+(ep.stage==='backlog'?' epic-backlog':'')} key={ep.id+(taskScores?'-search':'')} open><summary><strong>{ep.name}</strong>{ep.stage==='backlog'&&<span className="badge">US au backlog</span>}<span className="badge">{tickets.filter(t=>t.status==='done').length} / {tickets.length} terminées</span>{ep.closedAt&&<span className="badge success">Épic terminé</span>}{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
-              {ep.goal&&<p className="preserve">{ep.goal}</p>}{ep.criteria&&<p className="preserve"><strong>Critères : </strong>{ep.criteria}</p>}
-              {ep.closedAt&&<p className="preserve"><strong>Preuve :</strong> {ep.completionEvidence}</p>}
-              {writable&&<div className="actions"><button className="text-button" onClick={()=>edit({kind:'epic',item:ep})}>Modifier l’epic</button><button className="text-button" onClick={()=>edit({kind:'task',epicId:ep.id})}>Ajouter une tâche</button><button className="text-button" onClick={()=>edit({kind:'epicCompletion',item:ep})}>{ep.closedAt?'Rouvrir l’épic':'Terminer l’épic'}</button></div>}
-              {drawBacklogTasks(tasks)}
-            </details>;
-          })}
-          {(!taskScores||workspace.tasks.some(t=>!t.epicId&&taskScores.has(t.id)))&&<section className="panel"><h2>À classer</h2>{drawBacklogTasks(workspace.tasks.filter(t=>!t.epicId))}{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>}
-        </div>}
+        {view==='backlog'&&workspace&&(()=>{
+          // AT-274: the filter decides which epics and tickets are listed; a search only looks inside what the filter keeps.
+          const epicList=[...workspace.epics].sort((a,b)=>priorities.indexOf(a.priority)-priorities.indexOf(b.priority)).map(ep=>({epic:ep,tasks:workspace.tasks.filter(t=>t.epicId===ep.id)}));
+          const loose=workspace.tasks.filter(t=>!t.epicId);
+          const matching=(tasks:Task[])=>tasks.some(t=>backlogTaskVisible(t)&&taskScores?.has(t.id));
+          const listed=(tasks:Task[],group:string)=>taskScores?matching(tasks):epicPasses(tasks,backlogFilter)||revealedDone.has(group);
+          const shownEpics=epicList.filter(g=>listed(g.tasks,g.epic.id));
+          const looseListed=taskScores?matching(loose):backlogFilter==='all'||loose.some(backlogTaskVisible);// revealed tasks count as visible
+          const found=taskScores?workspace.tasks.filter(t=>backlogTaskVisible(t)&&taskScores.has(t.id)):[];
+          const hiddenMatches=taskScores?workspace.tasks.filter(t=>!backlogTaskVisible(t)&&taskScores.has(t.id)).length:0;
+          const hiddenEpics=taskScores?0:epicList.length-shownEpics.length;
+          const hiddenLoose=taskScores||backlogFilter==='all'?0:loose.filter(t=>!backlogTaskVisible(t)).length;
+          const hiddenParts=[hiddenEpics>0&&plural(hiddenEpics,'épic')+(backlogFilter==='open'?' terminé'+(hiddenEpics>1?'s':''):' sans élément au backlog'),
+            hiddenLoose>0&&plural(hiddenLoose,backlogFilter==='open'?'ticket':'tâche')+' sans épic'+(backlogFilter==='open'?' terminé'+(hiddenLoose>1?'s':''):' hors backlog')].filter(Boolean);
+          const showAll=<button type="button" className="text-button" onClick={()=>setBacklogFilter('all')}>Tout afficher</button>;
+          const empty=!shownEpics.length&&!looseListed&&!taskScores;
+          return <>
+            <div className="task-search-row">
+              <TaskSearchField value={taskSearch} onChange={setTaskSearch} inputRef={taskSearchInput}
+                onOpen={()=>openSearchResult(found)} status={searchStatus(found.length)}/>
+              <fieldset className="backlog-filter"><legend>Afficher</legend>
+                {backlogFilters.map(f=><label key={f} className={backlogFilter===f?'selected':undefined}>
+                  <input type="radio" name="backlog-filter" value={f} checked={backlogFilter===f} onChange={()=>setBacklogFilter(f)}/>{backlogFilterLabels[f]}</label>)}
+              </fieldset>
+              {hiddenMatches>0&&<p className="backlog-hidden">{plural(hiddenMatches,'ticket')} masqué{hiddenMatches>1?'s':''} par le filtre correspond{hiddenMatches>1?'ent':''} aussi · {showAll}</p>}
+            </div>
+            <div className="backlog">
+              {shownEpics.map(({epic:ep,tasks})=>{
+                const tickets=tasks.filter(isCommitted);
+                return <details className={'panel epic'+(ep.stage==='backlog'?' epic-backlog':'')} key={ep.id+(taskScores?'-search':'')} open><summary><strong>{ep.name}</strong>{ep.stage==='backlog'&&<span className="badge">US au backlog</span>}<span className="badge">{tickets.filter(t=>t.status==='done').length} / {tickets.length} terminées</span>{ep.closedAt&&<span className="badge success">Épic terminé</span>}{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
+                  {ep.goal&&<p className="preserve">{ep.goal}</p>}{ep.criteria&&<p className="preserve"><strong>Critères : </strong>{ep.criteria}</p>}
+                  {ep.closedAt&&<p className="preserve"><strong>Preuve :</strong> {ep.completionEvidence}</p>}
+                  {writable&&<div className="actions"><button className="text-button" onClick={()=>edit({kind:'epic',item:ep})}>Modifier l’epic</button><button className="text-button" onClick={()=>edit({kind:'task',epicId:ep.id})}>Ajouter une tâche</button><button className="text-button" onClick={()=>edit({kind:'epicCompletion',item:ep})}>{ep.closedAt?'Rouvrir l’épic':'Terminer l’épic'}</button></div>}
+                  {drawBacklogTasks(tasks,ep.id)}
+                </details>;
+              })}
+              {looseListed&&<details className="panel epic unclassified" key={'none'+(taskScores?'-search':'')} open><summary><strong>À classer</strong><span className="badge">{plural(loose.length,'tâche')} sans epic</span></summary>{drawBacklogTasks(loose,'none')}{!loose.length&&<p className="empty">Aucune tâche sans epic.</p>}</details>}
+              {empty&&<p className="empty" role="status">{!workspace.tasks.length&&!workspace.epics.length?'Aucun epic ni tâche pour l’instant.':backlogFilter==='open'?'Tout est terminé.':'Rien au backlog pour l’instant.'}{hiddenParts.length>0&&<> {showAll}</>}</p>}
+              {!empty&&hiddenParts.length>0&&<p className="backlog-hidden">Masqués par le filtre : {hiddenParts.join(', ')} · {showAll}</p>}
+            </div>
+          </>;
+        })()}
         {view==='board'&&workspace&&<>
           {(()=>{
             const shown=relevant.filter(t=>(boardStages as readonly Stage[]).includes(t.status)),hidden=taskScores&&!showBacklog?relevant.filter(t=>t.status==='backlog'&&taskScores.has(t.id)).length:0;
