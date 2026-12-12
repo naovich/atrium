@@ -186,14 +186,22 @@ test('AT-233 : une IA ne termine jamais un ticket sans revue IA approuvée, quel
   await patch(request,agent,task.id,{status:'doing'});
   expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(400);
 
-  // Revue approuvée d'une autre version : refusée ; de la version actuelle : acceptée depuis En cours.
+  // AT-265 : même avec une revue approuvée de la version actuelle, une IA ne termine pas depuis En cours.
+  await review(request,agent,task.id,{verdict:'approved',version:'v1'});
+  const skipped=await patch(request,agent,task.id,{status:'done'});
+  expect(skipped.status()).toBe(400);
+  expect((await skipped.json()).message).toContain('depuis En revue IA');
+
+  // En revue IA : revue d'une autre version refusée ; de la version actuelle acceptée.
+  await patch(request,agent,task.id,{status:'ai_review'});
   await review(request,agent,task.id,{verdict:'approved',version:'v0'});
   expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(400);
   await review(request,agent,task.id,{verdict:'approved',version:'v1'});
   expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(200);
 
-  // Une revue d'un cycle précédent ne compte plus après un retour En cours.
+  // Une revue d'un cycle précédent ne compte plus après un retour En cours puis En revue IA.
   await patch(request,human,task.id,{status:'doing'});
+  await patch(request,agent,task.id,{status:'ai_review'});
   expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(400);
   await review(request,agent,task.id,{verdict:'approved',version:'v1'});
   expect((await patch(request,agent,task.id,{status:'done'})).status()).toBe(200);

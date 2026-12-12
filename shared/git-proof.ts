@@ -54,6 +54,21 @@ export function explicitGitProofLinks(tasks:Pick<Task,'evidence'>[],repos:Pick<R
   }
   return [...urls];
 }
+/** AT-265: pull/merge request links of the project's own repositories found in a text (a ticket's evidence). */
+export function linkedPullRequests(text:string,repos:Pick<Repository,'name'|'provider'>[]):string[]{
+  const repositories=new Set(repos.map(r=>r.provider+':'+r.name.toLowerCase()));
+  const links=new Set<string>();
+  for(const match of text.matchAll(evidenceLinks)){
+    const link=gitLink(match[0]);
+    if(link?.kind==='pull_request'&&repositories.has(link.provider+':'+link.repository))links.add(link.link);
+  }
+  return [...links];
+}
+/** AT-265: whether a commit or PR title names this ticket code (same boundaries as the delivery report). */
+export function titleNamesCode(title:string,code:string){
+  if(!/^[A-Z0-9_-]{1,60}$/i.test(code))return false;
+  return new RegExp('(^|[^A-Z0-9_-])'+code+'([^A-Z0-9_-]|$)','i').test(title);
+}
 const blockingCi=new Set(['failure','timed_out','action_required']);
 
 export function gitProofReport(tasks:Pick<Task,'id'|'code'|'name'|'evidence'>[],repos:Pick<Repository,'id'|'name'|'branch'|'provider'>[],events:GitEvent[]):GitTicketReport[]{

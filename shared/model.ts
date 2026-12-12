@@ -11,8 +11,11 @@ export const epicStageLabels: Record<EpicStage,string> = { backlog:'Au backlog',
 /** Instructions for the assistant, one optional text per phase. Empty phases are omitted. */
 export type PhaseInstructions = Partial<Record<Stage,string>>;
 export const phaseInstructionMax = 4000;
-/** AT-232/AT-233: an assistant ends a ticket, from any phase, only with an approved AI review of the current version. */
-export const aiReviewRule='Revue IA : consigne ta revue avec record_ai_review (verdict, version relue, notes, captures), pas dans la preuve. Une IA ne termine un ticket, quelle que soit sa phase, qu’avec une revue IA approuvée de la version actuelle, consignée depuis le dernier passage En cours ou En revue IA ; « changements demandés » renvoie le ticket En cours.';
+/** AT-232/AT-233/AT-265: an assistant ends a ticket only from En revue IA, with an approved AI review of the current version. */
+export const aiReviewRule='Revue IA : consigne ta revue avec record_ai_review (verdict, version relue, notes, captures), pas dans la preuve. Une IA ne termine un ticket que depuis En revue IA, avec une revue IA approuvée de la version actuelle consignée depuis son entrée En revue IA ; « changements demandés » renvoie le ticket En cours.';
+/** AT-265: what moves a ticket to En revue IA without anyone doing it. */
+export const autoReviewRule='Fin du travail : ouvre la PR (ou MR) et mets son lien dans la preuve ; le ticket passe alors En revue IA automatiquement (Atrium le fait aussi quand il voit la PR ouverte avec le code du ticket dans son titre).';
+export const automationActor='Atrium (automatique)';
 /** What an assistant must do in a phase: the project instruction, then the ticket's own one as a complement. */
 export interface PhaseGuidance { stage:Stage; label:string; project:string; task:string; imageRequired:boolean; text:string }
 export function phaseGuidance(project:{phaseInstructions:PhaseInstructions;requireReviewImage:boolean},task:{phaseInstructions:PhaseInstructions;status:Stage},stage:Stage=task.status):PhaseGuidance{
@@ -22,6 +25,7 @@ export function phaseGuidance(project:{phaseInstructions:PhaseInstructions;requi
     fromProject&&'Consigne du projet : '+fromProject,
     fromTask&&'Consigne du ticket : '+fromTask,
     imageRequired&&'Capture exigée : joins au moins une image au ticket (add_task_image) ou à ta revue (record_ai_review) pendant la revue IA ; le passage à Terminé est refusé sans elle.',
+    stage==='doing'&&autoReviewRule,
     (stage==='doing'||stage==='ai_review')&&aiReviewRule,
   ].filter(Boolean);
   return {stage,label:stageLabels[stage],project:fromProject,task:fromTask,imageRequired,text:parts.join('\n\n')||'Aucune consigne pour cette phase.'};
@@ -34,7 +38,8 @@ export interface Epic { revision:string; id:string; projectId:string; name:strin
 export interface Task { revision:string; id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string; phaseInstructions:PhaseInstructions; createdAt:string; statusChangedAt:string }
 export type TaskChangeValue = string | boolean | null;
 export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
-export type TaskAuditSource = 'local' | 'owner_key' | 'assistant' | 'human';
+/** `automation`: a change Atrium made by itself (AT-265 automatic move to En revue IA). */
+export type TaskAuditSource = 'local' | 'owner_key' | 'assistant' | 'human' | 'automation';
 export type TaskAuditKind = 'created' | 'updated' | 'reviewed';
 export interface TaskAuditEvent { id:string; taskId:string; actorName:string; source:TaskAuditSource; kind:TaskAuditKind; changes:Record<string,TaskChange>; createdAt:string }
 export const reviewKinds = ['human','ai'] as const;

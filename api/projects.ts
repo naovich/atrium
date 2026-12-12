@@ -5,7 +5,9 @@ import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, no
 import { z } from 'zod';
 import { stageLabels, epicStages, phaseGuidance, waitingOn, type PhaseGuidance, type TaskLink, phaseInstructionMax, priorities, stages, type PhaseInstructions, type Stage, type TaskChange, type TaskAuditSource } from '../shared/model';
 import { importedTaskCode } from '../shared/task-code';
-import { attachments, epics, memoryRevisions, projectDependencies, projectDrafts, projectMemory, projects, reviews, savedReports, taskAudit, taskDependencies, tasks } from './schema';
+import { attachments, epics, memoryRevisions, projectDependencies, projectDrafts, projectMemory, projects, repositories, reviews, savedReports, taskAudit, taskDependencies, tasks } from './schema';
+import { autoMoveToAiReview, canAutoReview } from './auto-review';
+import { linkedPullRequests } from '../shared/git-proof';
 import { makeProjectReport } from './project-report';
 import { Storage } from './storage';
 import { Alerts } from './alerts';
@@ -477,7 +479,7 @@ export class AtriumController {
     const where=and(eq(tasks.id,parse(uuid,taskId)),eq(tasks.projectId,parse(uuid,id)));
     if (!Object.keys(input).length&&!phaseInstructions) throw new BadRequestException('Aucune modification.');
     await this.checkEpic(id,input.epicId);
-    const [saved,project]=await db.transaction(async tx=>{
+    const [saved,project,autoStatus]=await db.transaction(async tx=>{
       const project=await this.lockBacklog(tx,id);
       const [current]=await tx.select().from(tasks).where(where).for('update');
       if(!current)throw new NotFoundException('Tâche introuvable.');
@@ -486,7 +488,7 @@ export class AtriumController {
       const merged=phaseInstructions&&mergeInstructions(current.phaseInstructions,phaseInstructions);
       const data={...input,...(merged&&!sameInstructions(merged,current.phaseInstructions)?{phaseInstructions:merged}:{})};
       this.checkDone({...current,...data});
-      if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return [current,project] as const;
+      if(Object.entries(data).every(([key,value])=>current[key as keyof typeof data]===value))return [current,project,null] as const;
       if(data.status==='done'&&current.status!=='done'){
         const {waitingOn:open}=await linksOf(tx,current.id);
         if(open.length)throw new BadRequestException('Termine d’abord '+open.map(t=>t.code).join(', ')+' : ce ticket en dépend.');
@@ -500,11 +502,18 @@ export class AtriumController {
       const changes=changesOf(current,saved,Object.keys(data) as (keyof typeof data)[]);
       await tx.insert(taskAudit).values({taskId:saved.id,kind:'updated',...auditFields(req.actor),changes});
       await this.alerts.recordTask(tx,saved,current);
-      return [saved,project] as const;
+      // AT-265: an assistant that puts its pull request in the evidence of a ticket in progress has finished: Atrium moves it to En revue IA.
+      if(req.actor.kind==='assistant'&&data.status===undefined&&data.evidence!==undefined&&canAutoReview(saved)){
+        const repos=await tx.select({name:repositories.name,provider:repositories.provider}).from(repositories).where(eq(repositories.projectId,id));
+        const [pr]=linkedPullRequests(saved.evidence,repos);
+        const moved=pr&&await autoMoveToAiReview(tx,this.alerts,saved,'PR liée dans la preuve : '+pr);
+        if(moved)return [moved,project,{from:saved.status,to:moved.status,reason:'PR liée',link:pr}] as const;
+      }
+      return [saved,project,null] as const;
     });
     // The assistant learns what the (possibly new) phase expects, and what it still waits on, without another call.
     const {waitingOn:open}=await linksOf(db,saved.id);
-    return {...withRevision(saved),waitingOn:open,guidance:withWaiting(phaseGuidance(project,saved),open)};
+    return {...withRevision(saved),waitingOn:open,guidance:withWaiting(phaseGuidance(project,saved),open),...(autoStatus?{autoStatus}:{})};
   }
   @HumanEdit()
   @Patch(':projectId/tasks/:taskId/order') async reorderTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest){
@@ -640,6 +649,8 @@ export class AtriumController {
   /** AT-232/AT-233: an assistant ends a ticket, from any phase, only with an approved AI review of the current version recorded in this work cycle. */
   private async checkAiReview(tx:ProjectTransaction,actor:Actor,current:typeof tasks.$inferSelect,next:{status?:Stage;version?:string}){
     if(actor.kind!=='assistant'||next.status!=='done'||current.status==='done')return;
+    // AT-265: the AI review is a phase of its own; an assistant never skips it.
+    if(current.status!=='ai_review')throw new BadRequestException('Une IA ne termine un ticket que depuis En revue IA : passe-le En revue IA (ou mets le lien de la PR dans la preuve), consigne une revue IA approuvée (record_ai_review), puis termine-le.');
     const version=next.version??current.version;
     // The cycle starts when the ticket last went back to En cours, or entered En revue IA if that is later.
     const started=sql`(select max(${taskAudit.createdAt}) from ${taskAudit} where ${taskAudit.taskId} = ${current.id} and ${taskAudit.changes}->'status'->>'after' in ('doing','ai_review'))`;

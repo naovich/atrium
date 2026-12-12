@@ -110,8 +110,8 @@ function AiReviewBadge({task, workspace}:{task:Task;workspace:Workspace}){
   return <span className={'badge '+(review.verdict==='approved'?'success':'warning')}>{review.verdict==='approved'?'Revue IA approuvée':'Revue IA : changements'}{self}</span>;
 }
 type HistoryPage={entries:TaskAuditEvent[];hasMore:boolean};
-const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',dependsOn:'Dépend de',blocks:'Débloque',reviewer:'Relecteur',verdict:'Avis',reviewKind:'Type de revue',selfReview:'Auto-revue',image:'Image',reviewImage:'Image de revue'};
-const auditSource={local:'Local',owner_key:'Clé propriétaire',assistant:'IA',human:'Humain'};
+const auditLabels:Record<string,string>={sortOrder:'Ordre du backlog',status:'Statut',name:'Titre',description:'Description',criteria:'Critères de fin',evidence:'Preuve',nextAction:'Prochaine action',priority:'Priorité',epicId:'Épique',assignee:'Responsable',version:'Version',blocked:'Blocage',needsDecision:'Décision attendue',dependsOn:'Dépend de',blocks:'Débloque',reviewer:'Relecteur',verdict:'Avis',reviewKind:'Type de revue',selfReview:'Auto-revue',image:'Image',reviewImage:'Image de revue',autoReason:'Motif'};
+const auditSource={local:'Local',owner_key:'Clé propriétaire',assistant:'IA',human:'Humain',automation:'Automatique'};
 function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;revision:Workspace;epics:Epic[]}){
   const [open,setOpen]=useState(false),[page,setPage]=useState(0),[result,setResult]=useState<HistoryPage|null>(null),[error,setError]=useState('');
   useEffect(()=>{
