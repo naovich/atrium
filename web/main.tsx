@@ -1,11 +1,12 @@
 import { AgentKeys } from './agent-keys';
 import { AttachmentList, ImagePicker, uploadImages } from './attachments';
-import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { epicStageLabels, epicStages, isCommitted, priorities, reviewKindLabels, type ReviewKind, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type PhaseInstructions, type Task, type TaskAuditEvent, type TaskChangeValue, type TaskDependency, type Workspace, waitingOn } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
 import { boardColumn, isRecencyStage, type ColumnOrder, type RecencyStage } from '../shared/board';
+import { codeMatches, highlightRanges, parseTaskQuery, rankTasks, searchTasks, type TaskQuery } from '../shared/task-search';
 import { draftPath, projectPath, readRoute, type View } from '../shared/navigation';
 import { DraftsView } from './drafts';
 import type { ProjectReport } from '../shared/report';
@@ -151,6 +152,32 @@ function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;r
       </nav>}
     </>}
   </details>;
+}
+/** AT-266: the query's words, marked in a ticket title. */
+function Highlight({text,query}:{text:string;query:TaskQuery|null}){
+  const ranges=highlightRanges(text,query);
+  if(!ranges.length)return <>{text}</>;
+  const parts:ReactNode[]=[];let at=0;
+  ranges.forEach(([start,end],i)=>{if(start>at)parts.push(text.slice(at,start));parts.push(<mark key={i}>{text.slice(start,end)}</mark>);at=end;});
+  if(at<text.length)parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+const taskSearchParam=()=>new URLSearchParams(location.search).get('q')??'';
+/** AT-266: search field of the Tâches and Backlog pages. Échap clears it, Entrée opens the ticket when only one fits. */
+function TaskSearchField({value,onChange,onOpen,inputRef,status}:{value:string;onChange:(value:string)=>void;onOpen:()=>void;inputRef:RefObject<HTMLInputElement|null>;status:string}){
+  return <div className="task-search">
+    <label className="field">Rechercher un ticket
+      <span className="task-search-box"><input ref={inputRef} type="search" value={value} placeholder="Code (AT-264) ou mots-clés" autoComplete="off" spellCheck={false}
+        aria-describedby="task-search-status" aria-keyshortcuts="/"
+        onChange={e=>onChange(e.target.value)}
+        onKeyDown={e=>{
+          if(e.key==='Escape'&&value){e.preventDefault();e.stopPropagation();onChange('');}
+          else if(e.key==='Enter'){e.preventDefault();onOpen();}
+        }}/>
+        {value&&<button type="button" className="text-button task-search-clear" aria-label="Effacer la recherche" onClick={()=>{onChange('');inputRef.current?.focus();}}>×</button>}
+      </span></label>
+    <p id="task-search-status" className="task-search-status" role="status">{status}</p>
+  </div>;
 }
 function TaskCode({code}:{code:string}){
   const [notice,setNotice]=useState('');
@@ -301,6 +328,10 @@ function App(){
   const [menuOpen,setMenuOpen]=useState(false);
   const [stageFilter,setStageFilter]=useState<Stage|'all'>('all');
   const [showBacklog,setShowBacklog]=useState(false);
+  // AT-266: kept in the address (?q=) and while switching between Tâches and Backlog of the same project.
+  const [taskSearch,setTaskSearch]=useState(taskSearchParam);
+  const taskSearchInput=useRef<HTMLInputElement>(null);
+  const searchProject=useRef<string|null>(readRoute(location.pathname).projectId);
   const menuButton=useRef<HTMLButtonElement>(null);
   useEffect(()=>{setMenuOpen(false);setStageFilter('all');setBoardNotice('');},[route]);
   const {view,projectId}=route;
@@ -324,6 +355,28 @@ function App(){
   // AT-264: each recency column keeps its own sort direction in this browser only.
   const [columnOrders,setColumnOrders]=useState<Partial<Record<RecencyStage,ColumnOrder>>>(()=>readColumnOrders());
   useEffect(()=>{localStorage.setItem(columnOrderKey,JSON.stringify(columnOrders));},[columnOrders]);
+  const searchable=view==='board'||view==='backlog';
+  const taskQuery=useMemo(()=>searchable?parseTaskQuery(taskSearch):null,[searchable,taskSearch]);
+  const taskScores=useMemo(()=>taskQuery&&workspace?searchTasks(workspace.tasks,taskQuery):null,[taskQuery,workspace]);
+  useEffect(()=>{
+    if(!searchable)return;
+    const params=new URLSearchParams(location.search);
+    if(taskSearch)params.set('q',taskSearch);else params.delete('q');
+    const search=params.toString(),href=location.pathname+(search?'?'+search:'')+location.hash;
+    if(href!==location.pathname+location.search+location.hash){history.replaceState(history.state,'',href);draftHistory.current.href=href;}
+  },[searchable,taskSearch,route]);
+  useEffect(()=>{
+    if(!searchable)return;
+    function onKey(e:KeyboardEvent){
+      if(e.key!=='/'||e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented)return;
+      const target=e.target as HTMLElement|null;
+      if(target&&(target.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)||target.closest('dialog')))return;
+      if(document.querySelector('dialog[open]'))return;
+      e.preventDefault();taskSearchInput.current?.focus();taskSearchInput.current?.select();
+    }
+    document.addEventListener('keydown',onKey);
+    return ()=>document.removeEventListener('keydown',onKey);
+  },[searchable]);
   async function api<T>(path:string,method='GET',body?:unknown,credential=key,signal?:AbortSignal):Promise<T>{
     const res=await fetch('/api'+path,{signal,method,headers:{'X-Atrium-Local':'1',...(credential?{Authorization:'Bearer '+credential}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
     const data=await res.json().catch(()=>null);
@@ -393,7 +446,10 @@ function App(){
   }
   function updateRoute(pathname:string){
     focusOnRoute.current=true;
-    setRoute(readRoute(pathname));setError('');setEditor(null);setReport(null);setPortfolioReport(null);
+    const next=readRoute(pathname),q=new URLSearchParams(location.search).get('q');
+    if(q!==null)setTaskSearch(q);else if(next.projectId!==searchProject.current)setTaskSearch('');
+    searchProject.current=next.projectId;
+    setRoute(next);setError('');setEditor(null);setReport(null);setPortfolioReport(null);
     setGit(null);setGitError('');setGitNotice('');setAlerts(null);setAlertError('');setAlertNotice('');
   }
   function navigate(href:string,alreadySaved=false){
@@ -692,14 +748,28 @@ function App(){
       try{const data=await api<Workspace>(path);if(readRoute(location.pathname).projectId===id)setWorkspace(data);}catch{ /* keep the original message */ }
     }finally{setReordering(false);}
   }
+  function openSearchResult(candidates:Task[]){
+    if(!taskQuery||!taskScores)return;
+    const ranked=rankTasks(candidates,taskScores),exact=ranked.filter(t=>codeMatches(t.code,taskQuery));
+    const pick=exact.length===1?exact[0]:ranked.length===1?ranked[0]:undefined;
+    if(pick)edit({kind:'task',item:pick});
+  }
+  function searchStatus(found:number){
+    if(!taskSearch.trim())return '';
+    if(!taskQuery)return 'Tape au moins 2 caractères, ou un numéro de ticket.';
+    return found===0?'Aucun ticket ne correspond à « '+taskQuery.text+' ».':found+' ticket'+(found>1?'s trouvés':' trouvé');
+  }
   function drawTaskList(items:Task[]){
+    // AT-266: no reordering while a search shows only part of the list.
+    if(taskScores)return rankTasks(items,taskScores).map(item=>drawTask(item));
     return items.map((item,index)=>drawTask(item,{previous:items[index-1],next:items[index+1]}));
   }
   function drawBacklogTasks(items:Task[]){
-    const tickets=items.filter(isCommitted),ideas=items.filter(t=>!isCommitted(t));
+    const shown=taskScores?items.filter(t=>taskScores.has(t.id)):items;
+    const tickets=shown.filter(isCommitted),ideas=shown.filter(t=>!isCommitted(t));
     return <>
       {tickets.length>0&&<div className="task-list">{drawTaskList(tickets)}</div>}
-      {ideas.length>0&&<details className="backlog-ideas" open={tickets.length===0}><summary>Au backlog, pas encore pris en ticket ({ideas.length})</summary>
+      {ideas.length>0&&<details className="backlog-ideas" key={taskScores?'search':'all'} open={tickets.length===0||!!taskScores}><summary>Au backlog, pas encore pris en ticket ({ideas.length})</summary>
         <div className="task-list">{drawTaskList(ideas)}</div></details>}
     </>;
   }
@@ -710,7 +780,7 @@ function App(){
         onDragStart={e=>{draggedTask.current=t.id;e.dataTransfer.setData('text/plain',t.name);e.dataTransfer.effectAllowed='move';}}
         onDragEnd={finishDrag}>⠿ Glisser</span>}
       <TaskCode code={t.code}/>
-      <button className="task-title" onClick={()=>edit({kind:'task',item:t})}>{taskCaption(t.name,t.code)}</button>
+      <button className="task-title" onClick={()=>edit({kind:'task',item:t})}><Highlight text={taskCaption(t.name,t.code)} query={taskScores?taskQuery:null}/></button>
       {t.nextAction&&<p>{t.nextAction}</p>}
       <div className="tags">{t.status==='backlog'&&<span className="badge">Backlog</span>}{t.blocked&&<span className="badge warning">Bloquée</span>}{t.status!=='done'&&(()=>{const open=waitingOn(t,workspace.tasks,workspace.taskDependencies);return open.length>0&&<span className="badge warning">En attente de {open.map(p=>p.code).join(', ')}</span>;})()}{t.status!=='done'&&(()=>{const n=unblocks(t,workspace).length;return n>0&&<span className="badge">Débloque {n} ticket{n>1?'s':''}</span>;})()}{t.needsDecision&&<span className="badge review">À valider</span>}{t.status==='done'&&<ReviewBadge task={t} workspace={workspace}/>}<AiReviewBadge task={t} workspace={workspace}/>{(()=>{const n=workspace.attachments.filter(a=>a.taskId===t.id&&!a.reviewId).length;return n>0&&<span className="badge">{n} image{n>1?'s':''}</span>;})()}</div>
       <footer><span>{t.assignee||pLabels[t.priority]}</span>{canReview&&<button className="text-button" onClick={()=>edit({kind:'review',item:t})}>Revue humaine</button>}</footer>
@@ -817,19 +887,28 @@ function App(){
           </div>
           {owner&&<button className="text-button" onClick={()=>void toggleArchive()}>{workspace.project.archived?'Désarchiver le projet':'Archiver le projet'}</button>}
         </>}
+        {view==='backlog'&&workspace&&<TaskSearchField value={taskSearch} onChange={setTaskSearch} inputRef={taskSearchInput}
+          onOpen={()=>openSearchResult(workspace.tasks)} status={searchStatus(taskScores?.size??0)}/>}
         {view==='backlog'&&workspace&&<div className="backlog">
           {[...workspace.epics].sort((a,b)=>priorities.indexOf(a.priority)-priorities.indexOf(b.priority)).map(ep=>{
             const tasks=workspace.tasks.filter(t=>t.epicId===ep.id),tickets=tasks.filter(isCommitted);
-            return <details className={'panel epic'+(ep.stage==='backlog'?' epic-backlog':'')} key={ep.id} open><summary><strong>{ep.name}</strong>{ep.stage==='backlog'&&<span className="badge">US au backlog</span>}<span className="badge">{tickets.filter(t=>t.status==='done').length} / {tickets.length} terminées</span>{ep.closedAt&&<span className="badge success">Épic terminé</span>}{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
+            if(taskScores&&!tasks.some(t=>taskScores.has(t.id)))return null;
+            return <details className={'panel epic'+(ep.stage==='backlog'?' epic-backlog':'')} key={ep.id+(taskScores?'-search':'')} open><summary><strong>{ep.name}</strong>{ep.stage==='backlog'&&<span className="badge">US au backlog</span>}<span className="badge">{tickets.filter(t=>t.status==='done').length} / {tickets.length} terminées</span>{ep.closedAt&&<span className="badge success">Épic terminé</span>}{tasks.some(t=>t.blocked)&&<span className="badge warning">Blocage</span>}</summary>
               {ep.goal&&<p className="preserve">{ep.goal}</p>}{ep.criteria&&<p className="preserve"><strong>Critères : </strong>{ep.criteria}</p>}
               {ep.closedAt&&<p className="preserve"><strong>Preuve :</strong> {ep.completionEvidence}</p>}
               {writable&&<div className="actions"><button className="text-button" onClick={()=>edit({kind:'epic',item:ep})}>Modifier l’epic</button><button className="text-button" onClick={()=>edit({kind:'task',epicId:ep.id})}>Ajouter une tâche</button><button className="text-button" onClick={()=>edit({kind:'epicCompletion',item:ep})}>{ep.closedAt?'Rouvrir l’épic':'Terminer l’épic'}</button></div>}
               {drawBacklogTasks(tasks)}
             </details>;
           })}
-          <section className="panel"><h2>À classer</h2>{drawBacklogTasks(workspace.tasks.filter(t=>!t.epicId))}{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>
+          {(!taskScores||workspace.tasks.some(t=>!t.epicId&&taskScores.has(t.id)))&&<section className="panel"><h2>À classer</h2>{drawBacklogTasks(workspace.tasks.filter(t=>!t.epicId))}{!workspace.tasks.some(t=>!t.epicId)&&<p className="empty">Aucune tâche sans epic.</p>}</section>}
         </div>}
         {view==='board'&&workspace&&<>
+          {(()=>{
+            const shown=relevant.filter(t=>(boardStages as readonly Stage[]).includes(t.status)),hidden=taskScores&&!showBacklog?relevant.filter(t=>t.status==='backlog'&&taskScores.has(t.id)).length:0;
+            return <div className="task-search-row"><TaskSearchField value={taskSearch} onChange={setTaskSearch} inputRef={taskSearchInput}
+              onOpen={()=>openSearchResult(shown)} status={searchStatus(taskScores?shown.filter(t=>taskScores.has(t.id)).length:0)}/>
+              {hidden>0&&<button type="button" className="text-button" onClick={()=>setShowBacklog(true)}>{hidden} au backlog : afficher le backlog</button>}</div>;
+          })()}
           <div className="board-filter">
             <label className="field mobile-board-status">Filtrer par statut<select value={stageFilter} onChange={e=>setStageFilter(e.target.value as Stage|'all')}>
               <option value="all">Tous les tickets</option>
@@ -841,11 +920,15 @@ function App(){
             data-mobile-hidden={stageFilter!=='all'&&stageFilter!==s}
             onDragOver={e=>{if(draggedTask.current){e.preventDefault();e.dataTransfer.dropEffect='move';setDropTarget(s);}}}
             onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setDropTarget(current=>current===s?null:current);}}
-            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="column-tools"><span className="badge">{relevant.filter(t=>t.status===s).length}</span>{isRecencyStage(s)&&(()=>{const order=columnOrders[s]??'newest';const label=order==='newest'?'Plus récents en haut':'Plus anciens en haut';
+            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="column-tools">{(()=>{const total=relevant.filter(t=>t.status===s).length,found=taskScores&&total?relevant.filter(t=>t.status===s&&taskScores.has(t.id)).length:null;
+              return <span className="badge" aria-label={found===null?undefined:found+' trouvés sur '+total}>{found===null?total:found+' / '+total}</span>;})()}{isRecencyStage(s)&&(()=>{const order=columnOrders[s]??'newest';const label=order==='newest'?'Plus récents en haut':'Plus anciens en haut';
               return <button type="button" className="text-button column-order" aria-label={stageLabels[s]+' : '+label+'. Inverser l’ordre'} title={label+' (cliquer pour inverser)'}
                 onClick={()=>setColumnOrders(current=>({...current,[s]:order==='newest'?'oldest':'newest'}))}>{order==='newest'?'↓':'↑'}</button>;})()}</span></h2>
-            {boardColumn(relevant,s,workspace.tasks,workspace.taskDependencies,isRecencyStage(s)?columnOrders[s]??'newest':undefined).map(t=>drawTask(t))}
-            {stageFilter===s&&!relevant.some(t=>t.status===s)&&<p className="empty mobile-board-empty" role="status">Aucun ticket avec ces filtres.</p>}
+            {(()=>{const column=boardColumn(relevant,s,workspace.tasks,workspace.taskDependencies,isRecencyStage(s)?columnOrders[s]??'newest':undefined);
+              const shown=taskScores?rankTasks(column,taskScores):column;
+              return <>{shown.map(t=>drawTask(t))}
+                {taskScores&&column.length>0&&shown.length===0&&<p className="empty">Aucun ticket trouvé.</p>}
+                {stageFilter===s&&shown.length===0&&!(taskScores&&column.length>0)&&<p className="empty mobile-board-empty" role="status">Aucun ticket avec ces filtres.</p>}</>;})()}
           </section>)}</div>
         </>}
         {view==='git'&&workspace&&<>
