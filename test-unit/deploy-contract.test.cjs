@@ -113,3 +113,60 @@ test('recovers a stopped app and an absent DB container without bootstrapping a 
     assert.equal(fs.readFileSync(join(dir,'compose.production.yaml'),'utf8'),'new config');
   }
 });
+
+function sshRetry(t, outcomes) {
+  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'atrium-ssh-retry-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(join(dir, 'outcomes'), outcomes.join('\n') + '\n');
+  fs.writeFileSync(join(bin, 'fakessh'), `#!/usr/bin/env bash
+n=$(( $(cat "$DIR/count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$DIR/count"
+line="$(sed -n "\${n}p" "$DIR/outcomes")"
+code="\${line%%:*}"; msg="\${line#*:}"
+[[ -z "$msg" ]] || echo "$msg" >&2
+exit "$code"
+`, { mode: 0o755 });
+  fs.writeFileSync(join(bin, 'sleep'), '#!/usr/bin/env bash\necho "$1" >> "$DIR/sleeps"\n', { mode: 0o755 });
+  const outcome = spawnSync('bash', ['-c', 'set -euo pipefail; source deploy/ssh-retry.sh; ssh_retry sonde fakessh'], {
+    encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, DIR: dir }
+  });
+  const read = n => fs.existsSync(join(dir, n)) ? fs.readFileSync(join(dir, n), 'utf8').trim() : '';
+  return { outcome, calls: Number(read('count') || 0), sleeps: read('sleeps').split('\n').filter(Boolean) };
+}
+const timedOut = '255:ssh: connect to host example port 22: Connection timed out';
+
+test('an unreachable server is retried with growing pauses and a visible warning', t => {
+  const { outcome, calls, sleeps } = sshRetry(t, [timedOut, timedOut, '0:']);
+  assert.equal(outcome.status, 0, outcome.stderr);
+  assert.equal(calls, 3);
+  assert.deepEqual(sleeps, ['15', '30']);
+  assert.match(outcome.stdout, /tentative 2\/5 dans 15 s/);
+  assert.match(outcome.stdout, /::warning::.*tentative 3\/5/);
+});
+test('a server still unreachable after 5 attempts fails clearly', t => {
+  const { outcome, calls, sleeps } = sshRetry(t, Array(6).fill(timedOut));
+  assert.equal(outcome.status, 255);
+  assert.equal(calls, 5);
+  assert.deepEqual(sleeps, ['15', '30', '60', '120']);
+  assert.match(outcome.stderr, /Serveur injoignable en SSH après 5 essais/);
+});
+test('refused keys, unknown host keys and other errors are never retried', t => {
+  for (const line of ['255:deploy@example: Permission denied (publickey).',
+                      '255:Host key verification failed.', '1:scp: permission denied']) {
+    const { outcome, calls, sleeps } = sshRetry(t, [line, '0:']);
+    assert.notEqual(outcome.status, 0);
+    assert.equal(calls, 1);
+    assert.deepEqual(sleeps, []);
+  }
+});
+test('the workflow retries only reaching the server, never the remote deploy script', () => {
+  const workflow = fs.readFileSync('.github/workflows/deploy.yml', 'utf8');
+  assert.match(workflow, /ssh_retry sonde ssh -T "\$\{opts\[@\]\}" "\$destination" true/);
+  assert.match(workflow, /ssh_retry copie scp /);
+  const launch = workflow.split('\n').filter(l => l.includes('"$remote"'));
+  assert.equal(launch.length, 1);
+  assert.doesNotMatch(launch[0], /ssh_retry|while|for /);
+  assert.match(workflow, /ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4/);
+  assert.match(workflow, /needs: publish[\s\S]*timeout-minutes: 20/);
+});

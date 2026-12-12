@@ -61,7 +61,7 @@ jobs:
     needs: publish
     if: vars.ATRIUM_AUTO_DEPLOY_ENABLED == 'true' && vars.ATRIUM_SERVER_MIGRATION_CONFIRMED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: read
@@ -91,11 +91,15 @@ jobs:
           printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           opts=(-i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes
-                -o ConnectTimeout=15 -o StrictHostKeyChecking=yes
+                -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+                -o StrictHostKeyChecking=yes
                 -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null)
           destination="$SSH_USER@$SSH_HOST"
           run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           [[ "$run" =~ ^[0-9]+-[0-9]+$ ]]
-          scp "${opts[@]}" compose.production.yaml "$destination:/srv/apps/atrium/.compose-$run.incoming.yaml"
+          # Only reaching the server is retried; the remote deploy script below runs once.
+          source deploy/ssh-retry.sh
+          ssh_retry sonde ssh -T "${opts[@]}" "$destination" true
+          ssh_retry copie scp "${opts[@]}" compose.production.yaml "$destination:/srv/apps/atrium/.compose-$run.incoming.yaml"
           remote="$(python3 -c 'import shlex,sys; print(shlex.join(["bash","-c",open("deploy/deploy-from-github.sh").read(),"--",*sys.argv[1:]]))' "$RELEASE_SHA" "$ATRIUM_DIGEST" "$run" "$GITHUB_ACTOR")"
           printf '%s\n' "$GH_TOKEN" | ssh -T "${opts[@]}" "$destination" "$remote"
