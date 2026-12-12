@@ -494,7 +494,8 @@ export class AtriumController {
       await this.checkReviewImage(tx,project,req.actor,current,data.status);
       await this.checkAiReview(tx,req.actor,current,data);
       const movingEpic=data.epicId!==undefined&&data.epicId!==current.epicId;
-      const [saved]=await tx.update(tasks).set({...data,...(movingEpic?{sortOrder:sql`nextval('task_order_seq')`}:{})}).where(where).returning();
+      const movingStatus=data.status!==undefined&&data.status!==current.status;
+      const [saved]=await tx.update(tasks).set({...data,...(movingEpic?{sortOrder:sql`nextval('task_order_seq')`}:{}),...(movingStatus?{statusChangedAt:sql`clock_timestamp()`}:{})}).where(where).returning();
       await this.reopenEpicFor(tx,id,saved.epicId,saved.status);
       const changes=changesOf(current,saved,Object.keys(data) as (keyof typeof data)[]);
       await tx.insert(taskAudit).values({taskId:saved.id,kind:'updated',...auditFields(req.actor),changes});
@@ -621,7 +622,7 @@ export class AtriumController {
       }});
       // Changes requested during the AI review send the ticket back to work, with the review in its history.
       if(kind==='ai'&&saved.verdict==='changes'&&current.status==='ai_review'){
-        const [moved]=await tx.update(tasks).set({status:'doing'}).where(eq(tasks.id,current.id)).returning();
+        const [moved]=await tx.update(tasks).set({status:'doing',statusChangedAt:sql`clock_timestamp()`}).where(eq(tasks.id,current.id)).returning();
         await tx.insert(taskAudit).values({taskId:moved.id,kind:'updated',...auditFields(actor),changes:{status:{before:current.status,after:moved.status}}});
         await this.alerts.recordTask(tx,moved,current);
         return {...saved,taskStatus:moved.status};

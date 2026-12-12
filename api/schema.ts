@@ -43,6 +43,8 @@ export const tasks = pgTable('tasks', {
   assignee:text('assignee').default('').notNull(), version:text('version').default('').notNull(),
   priority:priority('priority').default('normal').notNull(), status:stage('status').default('todo').notNull(),
   blocked:boolean('blocked').default(false).notNull(), needsDecision:boolean('needs_decision').default(false).notNull(), createdAt:time(),
+  /** AT-264: when the ticket entered its current status; the API refreshes it on each status change. */
+  statusChangedAt:timestamp('status_changed_at',{withTimezone:true}).defaultNow().notNull(),
   phaseInstructions:jsonb('phase_instructions').$type<PhaseInstructions>().default({}).notNull(),
 }, t=>[index('tasks_project_idx').on(t.projectId),uniqueIndex('tasks_project_code_unique').on(t.projectId,t.code)]);
 /** AT-213: a task waits on each prerequisite until that one is done. Both tasks belong to the same project (checked by the API). */

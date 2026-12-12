@@ -22,8 +22,8 @@ test('la colonne « À faire » affiche d’abord les tickets les plus urgents',
   await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
   const todo=page.getByRole('region',{name:'À faire'}).locator('.task-title');
   await expect(todo).toHaveText(['Haute C','Haute E','Normale B','Normale D','Basse A']);
-  // Other columns keep the backlog order.
-  await expect(page.getByRole('region',{name:'Terminé'}).locator('.task-title')).toHaveText(['Basse terminée','Haute terminée']);
+  // « Terminé » lists the latest finished ticket first (AT-264).
+  await expect(page.getByRole('region',{name:'Terminé'}).locator('.task-title')).toHaveText(['Haute terminée','Basse terminée']);
 
   // The epic filter keeps the same order.
   await page.getByLabel('Filtrer par epic').selectOption(e.id);
