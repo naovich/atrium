@@ -19,11 +19,12 @@ import { ReportScheduleController, TargetedWatchController } from './targeted-wa
 import { TargetedWatch } from './targeted-watch';
 import { DraftAccessGuard, DraftsController } from './drafts';
 import { AlertsController } from './alerts.controller';
+import { TicketsController } from './tickets';
 
 @Controller('health')
 class HealthController { @Get() ready(){return {status:'ok'};} }
 
-@Module({ controllers:[AttachmentsController,AgentKeysController,DraftsController,HealthController,SessionController,AtriumController,GitHubController,GitHubAppController,WebhookController,AlertsController,TargetedWatchController,ReportScheduleController], providers:[Storage,AccessGuard,DraftAccessGuard,GitHub,GitHubApp,Alerts,TargetedWatch] })
+@Module({ controllers:[TicketsController,AttachmentsController,AgentKeysController,DraftsController,HealthController,SessionController,AtriumController,GitHubController,GitHubAppController,WebhookController,AlertsController,TargetedWatchController,ReportScheduleController], providers:[Storage,AccessGuard,DraftAccessGuard,GitHub,GitHubApp,Alerts,TargetedWatch] })
 class AtriumModule {}
 
 async function start() {

@@ -81,12 +81,15 @@ printf 'header = "Authorization: Bearer %s"\n' "${ATRIUM_MCP_TOKEN:?Clé IA manq
 
 | Besoin | Route REST |
 | --- | --- |
+| Lister les tickets par statut, tous projets confondus | `GET /api/tickets?status=doing,ai_review` |
 | Lire la fiche et le backlog | `GET /api/projects/<projectId>` |
 | Obtenir un compte rendu | `GET /api/projects/<projectId>/report` |
 | Lire un ticket et la consigne de sa phase | `GET /api/projects/<projectId>/tasks/<taskId>` |
 | Créer un ticket | `POST /api/projects/<projectId>/tasks` |
 | Modifier un ticket | `PATCH /api/projects/<projectId>/tasks/<taskId>` |
 | Relire son historique | `GET /api/projects/<projectId>/tasks/<taskId>/history?page=0` |
+
+`GET /api/tickets` (AT-272) liste les tickets de tous les projets accessibles en un seul appel, au lieu d'ouvrir chaque projet : filtres facultatifs `status` et `priority` (valeurs séparées par des virgules, ou paramètre répété), `projectId`, `assignee` (valeur exacte), `blocked`, `needsDecision` et `includeArchived` (`true`/`false` ; les projets archivés sont exclus par défaut), plus `limit` (1 à 500, 100 par défaut) et `offset`. Sans filtre `status`, tous les statuts sont renvoyés. La réponse est `{tickets, total, limit, offset}` ; chaque ticket est léger (`id`, `code`, `name`, `status`, `priority`, `assignee`, `blocked`, `needsDecision`, `createdAt`, `statusChangedAt`, `project: {id, name}`, `epic: {id, name}` ou `null`), sans description, critères, preuves ni historique — le détail reste sur `GET /api/projects/<projectId>/tasks/<taskId>`. Tri par `statusChangedAt` décroissant (entrée dans le statut actuel ; les tickets n'ont pas de `updatedAt`). Même authentification et même périmètre que `GET /api/projects` : un compte limité à certains projets ne voit que leurs tickets. L'outil MCP équivalent est `list_tickets`.
 
 Les écritures JSON utilisent `Content-Type: application/json`. Pour modifier un ticket, passer sa dernière `revision` dans `expectedRevision`, et ne changer que les champs demandés. Par exemple : `{"status":"doing","expectedRevision":"<revision relue>","nextAction":"Vérifier le parcours mobile"}`. Les valeurs de statut de l’API sont `backlog`, `todo`, `doing`, `ai_review` et `done` (`todo` par défaut, `backlog` par défaut dans un epic au backlog) ; un epic a un `stage` `backlog` ou `active` ; la revue humaine est suivie séparément. Les consignes s’écrivent dans `phaseInstructions` (projet ou ticket), un objet indexé par statut, par exemple `{"phaseInstructions":{"ai_review":"Cliquer réellement sur les éléments modifiés"}}` : seules les phases envoyées changent et un texte vide retire la consigne. Sur le projet, `requireReviewImage` active la capture exigée ; seule une personne peut la régler. Les réponses de création et de modification d’un ticket contiennent `guidance`. Relire le ticket après l’écriture. Un `401` demande de vérifier le jeton, un `400` avec la clé universelle demande notamment de vérifier le nom IA, un `403` le rôle ou l’action autorisée, un `404` l’identifiant **ou** le périmètre, et un `409` de relire la fiche avant de modifier de nouveau.
 
@@ -108,3 +111,4 @@ La branche principale est `main`. Les mises en production sont pilotées par Git
 
 - [Lancer et tester Atrium](DEVELOPMENT.md)
 - [Backlog produit et technique](BACKLOG.md)
+

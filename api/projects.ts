@@ -106,7 +106,7 @@ function declaredAssistantName(value:LocalHeaders[string]){
   return decoded;
 }
 export const managesPortfolio=(actor:Actor)=>actor.kind==='owner'||(actor.kind==='assistant'&&actor.role==='admin');
-const visibleProjects=(actor:Actor)=>actor.kind==='owner'||managesPortfolio(actor)?undefined:inArray(projects.id,actor.projectIds);
+export const visibleProjects=(actor:Actor)=>actor.kind==='owner'||managesPortfolio(actor)?undefined:inArray(projects.id,actor.projectIds);
 const allowed=(actor:Actor,id:string)=>actor.kind==='owner'||managesPortfolio(actor)||actor.projectIds.includes(id);
 type AtriumRequest = {headers:LocalHeaders;params:{projectId?:string};method:string;path:string;actor:Actor};
 export const auditFields=(actor:Actor):{actorName:string;source:TaskAuditSource;keyId:string|null}=>({
