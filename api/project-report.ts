@@ -2,7 +2,7 @@ import { waitingOn, type Memory, type ProjectRef, type Task, type TaskDependency
 import type { ProjectReport } from '../shared/report';
 import { projectPath } from '../shared/navigation';
 
-type StoredTask = Task & {createdAt:Date};
+type StoredTask = Omit<Task,'createdAt'|'statusChangedAt'> & {createdAt:Date;statusChangedAt:Date};
 type StoredMemory = Omit<Memory,'createdAt'> & {createdAt:Date};
 type ReportInput = {
   project: {id:string;name:string;description:string;nextAction:string;archived:boolean};

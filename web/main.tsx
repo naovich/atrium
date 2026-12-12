@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { epicStageLabels, epicStages, isCommitted, priorities, reviewKindLabels, type ReviewKind, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type PhaseInstructions, type Task, type TaskAuditEvent, type TaskChangeValue, type TaskDependency, type Workspace, waitingOn } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
 import { taskCaption } from '../shared/task-code';
-import { boardColumn } from '../shared/board';
+import { boardColumn, isRecencyStage, type ColumnOrder, type RecencyStage } from '../shared/board';
 import { draftPath, projectPath, readRoute, type View } from '../shared/navigation';
 import { DraftsView } from './drafts';
 import type { ProjectReport } from '../shared/report';
@@ -20,6 +20,15 @@ type Editor = {kind:'project';item?:Project;parentId?:string}|{kind:'epic';item?
 const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire', git:'Activité Git', alerts:'Alertes'};
 const pLabels={high:'Haute',normal:'Normale',low:'Basse'};
 const kindLabels={decision:'Décision',finding:'Constat',blocker:'Blocage'};
+/** AT-264: dates in the ticket detail, to the minute, in the browser's time zone. */
+const minuteDate=(iso:string)=>{const d=new Date(iso);return d.toLocaleDateString('fr-FR')+' à '+d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});};
+const columnOrderKey='atrium-column-order';
+function readColumnOrders():Partial<Record<RecencyStage,ColumnOrder>>{
+  try{
+    const saved=JSON.parse(localStorage.getItem(columnOrderKey)??'{}') as Record<string,unknown>;
+    return Object.fromEntries(Object.entries(saved).filter(([stage,order])=>isRecencyStage(stage as Stage)&&(order==='newest'||order==='oldest'))) as Partial<Record<RecencyStage,ColumnOrder>>;
+  }catch{return {};}
+}
 function str(data:FormData,key:string){ return String(data.get(key)??'').trim(); }
 
 function Field({label,name,value,wide,required,kind}:{label:string;name:string;value?:string;wide?:boolean;required?:boolean;kind?:string}){
@@ -208,6 +217,7 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerK
         </>}
         {editor.kind==='task'&&<>
           {editor.item&&<section aria-label="Code du ticket"><p>Code du ticket</p><TaskCode code={editor.item.code}/></section>}
+          {editor.item&&<p className="task-dates" aria-label="Dates du ticket">Créé le {minuteDate(editor.item.createdAt)} · Dans « {stageLabels[editor.item.status]} » depuis le {minuteDate(editor.item.statusChangedAt)}</p>}
 
           <Field label="Titre de la tâche" name="name" value={editor.item?.name} required/>
           <div className="field-grid">
@@ -311,6 +321,9 @@ function App(){
   const [report,setReport]=useState<ProjectReport|null>(null);
   const [portfolioReport,setPortfolioReport]=useState<ProjectReport[]|null>(null);
   useEffect(()=>{document.documentElement.dataset.theme=theme; localStorage.setItem('atrium-theme',theme);},[theme]);
+  // AT-264: each recency column keeps its own sort direction in this browser only.
+  const [columnOrders,setColumnOrders]=useState<Partial<Record<RecencyStage,ColumnOrder>>>(()=>readColumnOrders());
+  useEffect(()=>{localStorage.setItem(columnOrderKey,JSON.stringify(columnOrders));},[columnOrders]);
   async function api<T>(path:string,method='GET',body?:unknown,credential=key,signal?:AbortSignal):Promise<T>{
     const res=await fetch('/api'+path,{signal,method,headers:{'X-Atrium-Local':'1',...(credential?{Authorization:'Bearer '+credential}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
     const data=await res.json().catch(()=>null);
@@ -828,7 +841,10 @@ function App(){
             data-mobile-hidden={stageFilter!=='all'&&stageFilter!==s}
             onDragOver={e=>{if(draggedTask.current){e.preventDefault();e.dataTransfer.dropEffect='move';setDropTarget(s);}}}
             onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setDropTarget(current=>current===s?null:current);}}
-            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="badge">{relevant.filter(t=>t.status===s).length}</span></h2>{boardColumn(relevant,s,workspace.tasks,workspace.taskDependencies).map(t=>drawTask(t))}
+            onDrop={e=>dropTask(e,s)}><h2>{stageLabels[s]} <span className="column-tools"><span className="badge">{relevant.filter(t=>t.status===s).length}</span>{isRecencyStage(s)&&(()=>{const order=columnOrders[s]??'newest';const label=order==='newest'?'Plus récents en haut':'Plus anciens en haut';
+              return <button type="button" className="text-button column-order" aria-label={stageLabels[s]+' : '+label+'. Inverser l’ordre'} title={label+' (cliquer pour inverser)'}
+                onClick={()=>setColumnOrders(current=>({...current,[s]:order==='newest'?'oldest':'newest'}))}>{order==='newest'?'↓':'↑'}</button>;})()}</span></h2>
+            {boardColumn(relevant,s,workspace.tasks,workspace.taskDependencies,isRecencyStage(s)?columnOrders[s]??'newest':undefined).map(t=>drawTask(t))}
             {stageFilter===s&&!relevant.some(t=>t.status===s)&&<p className="empty mobile-board-empty" role="status">Aucun ticket avec ces filtres.</p>}
           </section>)}</div>
         </>}

@@ -88,6 +88,9 @@ p,small { @apply text-muted; }
 .column.done { border-top-color:var(--ui-success); }
 .column > *+* { margin-top:.75rem; }
 .column h2 { @apply text-base flex items-center justify-between gap-2; }
+.column-tools { @apply flex items-center gap-2; }
+.column-order { @apply text-base leading-none px-1; }
+.task-dates { @apply text-sm text-muted; }
 .task-list { grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr)); }
 .task-card { @apply bg-raised rounded-control border border-line p-3; display:grid; gap:.55rem; min-width:0; }
 .task-title { @apply font-semibold text-left; overflow-wrap:anywhere; }

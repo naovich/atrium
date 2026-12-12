@@ -31,7 +31,7 @@ export type Priority = typeof priorities[number];
 export interface Project { revision:string; id:string; name:string; description:string; nextAction:string; links:string; archived:boolean; parentId:string|null; phaseInstructions:PhaseInstructions; requireReviewImage:boolean }
 export interface PortfolioProject extends Project { blockedCount:number; decisionCount:number }
 export interface Epic { revision:string; id:string; projectId:string; name:string; goal:string; criteria:string; priority:Priority; stage:EpicStage; closedAt:string|null; completionEvidence:string }
-export interface Task { revision:string; id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string; phaseInstructions:PhaseInstructions }
+export interface Task { revision:string; id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string; phaseInstructions:PhaseInstructions; createdAt:string; statusChangedAt:string }
 export type TaskChangeValue = string | boolean | null;
 export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
 export type TaskAuditSource = 'local' | 'owner_key' | 'assistant' | 'human';
