@@ -82,6 +82,14 @@ p,small { @apply text-muted; }
 .epic-backlog { border-style:dashed; }
 .board-filter .field { max-width:18rem; }
 .board-filter .mobile-board-status,.mobile-board-empty { display:none; }
+.task-search-row { @apply flex flex-wrap items-end gap-3; }
+.task-search { display:grid; gap:.35rem; width:min(100%,30rem); }
+.task-search-box { position:relative; display:block; }
+.task-search-box input { padding-right:2.4rem; }
+.task-search-box input::-webkit-search-cancel-button { display:none; }
+.task-search-clear { position:absolute; right:.35rem; top:50%; transform:translateY(-50%); min-width:2rem; min-height:2rem; font-size:1.2rem; line-height:1; }
+.task-search-status { @apply text-sm text-muted; min-height:1.25rem; margin:0; }
+.task-title mark { background:var(--ui-warning-bg); color:inherit; border-radius:2px; box-shadow:inset 0 -2px var(--ui-warning); }
 .column { @apply bg-panel border border-line rounded-card p-3; min-height:19rem; border-top:3px solid var(--ui-text-muted); }
 .column.doing { border-top-color:var(--ui-warning); }
 .column.ai_review { border-top-color:var(--ui-review); }
