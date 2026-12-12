@@ -1,11 +1,11 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
-import { inArray } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { LocalHeaders } from './local';
 import { browserOwner } from './production-session';
-import { projects } from './schema';
+import { agentKeyUsage, projects } from './schema';
 import { Storage } from './storage';
 
 const uuid=z.uuid();
@@ -18,7 +18,9 @@ const adminFields=z.strictObject({name,role:z.literal('admin'),projectIds:z.tupl
 const fields=z.union([scopedFields,adminFields]);
 const metadata={id:uuid,sha256:z.string().regex(/^[a-f0-9]{64}$/),createdAt:z.string()};
 const scopedEntries=z.array(scopedFields.extend(metadata)).max(100);
-const adminEntries=z.array(adminFields.extend(metadata)).max(1);
+/** AT-271: several named universal keys, each revocable alone. */
+export const maxUniversalKeys=20;
+const adminEntries=z.array(adminFields.extend(metadata)).max(maxUniversalKeys);
 type Entry=z.infer<typeof scopedEntries>[number]|z.infer<typeof adminEntries>[number];
 const file=()=>process.env.ATRIUM_MANAGED_AGENT_KEYS_FILE;
 const summarize=({id,name,role,projectIds,createdAt}:Entry)=>({id,name,role,projectIds,createdAt});
@@ -31,6 +33,23 @@ export function managedAgentKeys():Entry[]{
   try{global=JSON.parse(readFileSync(target+'.admins','utf8'));}
   catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   return [...scoped,...adminEntries.parse(global)];
+}
+/** AT-271: key names for history and reviews; a key no longer in the file shows as revoked. */
+export function keyNames(){
+  let keys:Entry[]=[];
+  try{keys=managedAgentKeys();}catch{keys=[];}
+  const names=new Map(keys.map(key=>[key.id,key.name]));
+  return <T extends {keyId?:string|null}>(row:T)=>({...row,keyName:row.keyId?names.get(row.keyId)??'Clé révoquée':null});
+}
+const usageWrites=new Map<string,number>();
+/** AT-271: remembers when a managed key was last used, writing at most once a minute per key. Never blocks nor fails the request. */
+export function recordKeyUse(storage:Storage,keyId:string,assistantName:string,now=Date.now()){
+  const last=usageWrites.get(keyId);
+  if(last!==undefined&&now-last<60_000)return;
+  usageWrites.set(keyId,now);
+  void storage.db.then(db=>db.insert(agentKeyUsage).values({keyId,lastUsedAt:new Date(now),lastAssistantName:assistantName})
+    .onConflictDoUpdate({target:agentKeyUsage.keyId,set:{lastUsedAt:sql`excluded.last_used_at`,lastAssistantName:sql`excluded.last_assistant_name`}}))
+    .catch(error=>{usageWrites.delete(keyId);console.warn('Dernière utilisation de clé non enregistrée',(error as Error).message);});
 }
 function save(items:Entry[],admin:boolean){
   const base=file();
@@ -54,9 +73,12 @@ export class AgentKeysController{
     if(headers.authorization)throw new ForbiddenException('Session propriétaire requise.');
     if(!browserOwner(headers,write))throw new UnauthorizedException('Session propriétaire requise.');
   }
-  @Get() list(@Req() req:{headers:LocalHeaders},@Res({passthrough:true}) res:Headers){
+  @Get() async list(@Req() req:{headers:LocalHeaders},@Res({passthrough:true}) res:Headers){
     this.owner(req.headers,res,false);
-    return managedAgentKeys().map(summarize);
+    const keys=managedAgentKeys();
+    const usage=keys.length?await(await this.storage.db).select().from(agentKeyUsage).where(inArray(agentKeyUsage.keyId,keys.map(key=>key.id))):[];
+    const byKey=new Map(usage.map(row=>[row.keyId,row]));
+    return keys.map(key=>({...summarize(key),lastUsedAt:byKey.get(key.id)?.lastUsedAt??null,lastAssistantName:byKey.get(key.id)?.lastAssistantName||null}));
   }
   @Post() async create(@Req() req:{headers:LocalHeaders},@Body() body:unknown,@Res({passthrough:true}) res:Headers){
     this.owner(req.headers,res,true);
@@ -70,7 +92,11 @@ export class AgentKeysController{
     this.owner(req.headers,res,true);
     // One instance, one Node event loop: no awaits between read and atomic replace.
     const keys=managedAgentKeys();
-    if(parsed.data.role==='admin'&&keys.some(key=>key.role==='admin'))throw new ConflictException('Une clé universelle est déjà active. Révoque-la avant d’en créer une autre.');
+    if(parsed.data.role==='admin'){
+      const universal=keys.filter(key=>key.role==='admin');
+      if(universal.some(key=>key.name.toLocaleLowerCase('fr')===parsed.data.name.toLocaleLowerCase('fr')))throw new ConflictException('Une clé universelle porte déjà ce nom. Choisis-en un autre.');
+      if(universal.length>=maxUniversalKeys)throw new BadRequestException(maxUniversalKeys+' clés universelles au maximum.');
+    }
     if(keys.length>=100)throw new BadRequestException('100 clés au maximum.');
     const secret='atrium_ia_'+randomBytes(32).toString('hex');
     const item={...parsed.data,id:randomUUID(),sha256:createHash('sha256').update(secret).digest('hex'),createdAt:new Date().toISOString()};

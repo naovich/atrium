@@ -141,7 +141,7 @@ function TaskHistory({task,ownerKey,revision,epics}:{task:Task;ownerKey:string;r
     {open&&<>
       {error?<p role="alert">{error}</p>:!result?<p>Chargement…</p>:result.entries.length===0?<p>Aucune action enregistrée. Les actions antérieures à l’activation du journal ne sont pas reconstituées.</p>:
         <ol>{result.entries.map(event=><li key={event.id}>
-          <div className="tags"><strong>{event.actorName}</strong>{event.source!=='owner_key'&&<span className="badge">{auditSource[event.source]}</span>}</div>
+          <div className="tags"><strong>{event.actorName}</strong>{event.source!=='owner_key'&&<span className="badge">{auditSource[event.source]}</span>}{event.keyName&&<span className="badge" title="Clé IA utilisée">Clé : {event.keyName}</span>}</div>
           <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString('fr-FR')}</time>
           <p>{event.kind==='created'?'Ticket créé':event.kind==='reviewed'?(event.changes.reviewKind?.after==='ai'?'Revue IA consignée':'Revue humaine consignée'):event.changes.status?'Statut modifié':event.changes.sortOrder?'Ticket réordonné':'Ticket modifié'}</p>
           <ul>{Object.entries(event.changes).map(([field,change])=><li key={field}>{auditLabels[field]??(field.startsWith('phaseInstructions.')?'Consigne IA · '+(stageLabels[field.slice(18) as Stage]??field.slice(18)):field)} : {event.kind==='updated'&&<>{display(field,change.before)} → </>}{display(field,change.after)}</li>)}</ul>
@@ -797,7 +797,7 @@ function App(){
           onClick={()=>{if(order.next)void reorder(t,order.next,'down');}}>↓ Descendre</button>
       </div>}
       <TaskHistory task={t} revision={workspace} epics={workspace.epics} ownerKey={key}/>
-      {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><div key={r.id}><div className="tags"><span className={'badge'+(r.kind==='ai'?' review':'')}>{reviewKindLabels[r.kind]}</span>{r.selfReview&&<span className="badge warning">Auto-revue</span>}</div><p>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>
+      {workspace.reviews.some(r=>r.taskId===t.id)&&<details className="review-log"><summary>Historique des revues</summary>{workspace.reviews.filter(r=>r.taskId===t.id).map(r=><div key={r.id}><div className="tags"><span className={'badge'+(r.kind==='ai'?' review':'')}>{reviewKindLabels[r.kind]}</span>{r.selfReview&&<span className="badge warning">Auto-revue</span>}{r.keyName&&<span className="badge" title="Clé IA utilisée">Clé : {r.keyName}</span>}</div><p>{r.reviewer} · {r.verdict==='approved'?'Validée':'Changements demandés'} · <code>{r.version}</code> · {new Date(r.createdAt).toLocaleDateString('fr-FR')}{r.notes&&<><br/>{r.notes}</>}</p>
         <AttachmentList projectId={workspace.project.id} items={workspace.attachments.filter(a=>a.reviewId===r.id)} ownerKey={key} label="Captures de la revue"/></div>)}</details>}
     </article>;
   }

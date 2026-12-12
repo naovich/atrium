@@ -1,5 +1,5 @@
 import { BadRequestException, Body, CanActivate, ConflictException, Controller, Delete, ExecutionContext, ForbiddenException, Get, Injectable, NotFoundException, Param, Patch, Post, Query, Req, SetMetadata, UnauthorizedException, UseGuards } from '@nestjs/common';
-import { managedAgentKeys } from './agent-keys';
+import { keyNames, managedAgentKeys, recordKeyUse } from './agent-keys';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -88,7 +88,9 @@ const credentials = z.array(z.strictObject({
   name:title, sha256:z.string().regex(/^[a-f0-9]{64}$/),
   projectIds:z.array(uuid).min(1), role:z.enum(['reader','editor']),
 })).max(100);
-export type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant'|'human';name:string;projectIds:string[];role:'reader'|'editor'|'admin'};
+export type Actor = {kind:'owner';name:string;source:'local'|'owner_key'} | {kind:'assistant'|'human';name:string;projectIds:string[];role:'reader'|'editor'|'admin';
+  /** AT-271: managed AI key used for the request, and its name. */
+  keyId?:string;keyName?:string};
 const HUMAN_EDIT=Symbol('atrium:human-editor');
 export const HumanEdit=()=>SetMetadata(HUMAN_EDIT,true);
 const HUMAN_ONLY=Symbol('atrium:human-only');
@@ -107,8 +109,8 @@ export const managesPortfolio=(actor:Actor)=>actor.kind==='owner'||(actor.kind==
 const visibleProjects=(actor:Actor)=>actor.kind==='owner'||managesPortfolio(actor)?undefined:inArray(projects.id,actor.projectIds);
 const allowed=(actor:Actor,id:string)=>actor.kind==='owner'||managesPortfolio(actor)||actor.projectIds.includes(id);
 type AtriumRequest = {headers:LocalHeaders;params:{projectId?:string};method:string;path:string;actor:Actor};
-export const auditFields=(actor:Actor):{actorName:string;source:TaskAuditSource}=>({
-  actorName:actor.name,source:actor.kind==='owner'?actor.source:actor.kind,
+export const auditFields=(actor:Actor):{actorName:string;source:TaskAuditSource;keyId:string|null}=>({
+  actorName:actor.name,source:actor.kind==='owner'?actor.source:actor.kind,keyId:actor.kind==='owner'?null:actor.keyId??null,
 });
 function changesOf(before:Partial<typeof tasks.$inferSelect>,after:typeof tasks.$inferSelect,keys:ReadonlyArray<keyof z.infer<typeof taskInput>>){
   const changes:Record<string,TaskChange>={};
@@ -134,7 +136,7 @@ export class AccessGuard implements CanActivate {
   private readonly ownerDigest = this.production?productionOwnerDigest():null;
   private readonly agents = credentials.parse(JSON.parse(process.env.ATRIUM_AGENT_CREDENTIALS ?? '[]'));
   private readonly humans = credentials.parse(JSON.parse(process.env.ATRIUM_HUMAN_CREDENTIALS ?? '[]'));
-  constructor() {
+  constructor(private readonly storage:Storage) {
     // At least one real login path must be available unless the loopback pilot is enabled.
     if (!this.production && !localOrigin() && this.key.length < 24 && !this.humans.length)
       throw new Error('Configure an owner key or named human credentials.');
@@ -170,7 +172,8 @@ export class AccessGuard implements CanActivate {
     const digest=createHash('sha256').update(token).digest();
     const match=(principal:{sha256:string})=>timingSafeEqual(digest,Buffer.from(principal.sha256,'hex'));
     const human=token.length>=32 ? this.humans.find(match) : undefined;
-    const user=human ?? (token.length>=32 ? this.agents.find(match)??(this.production?managedAgentKeys().find(match):undefined) : undefined);
+    const managed=!human&&token.length>=32&&this.production&&!this.agents.some(match)?managedAgentKeys().find(match):undefined;
+    const user=human ?? (token.length>=32 ? this.agents.find(match)??managed : undefined);
     if(!user) throw new UnauthorizedException('Clé d’accès invalide.');
     const projectId=req.params.projectId;
     const assistantAdmin=!human&&user.role==='admin';
@@ -179,7 +182,9 @@ export class AccessGuard implements CanActivate {
       (human?!Reflect.getMetadata(HUMAN_EDIT,ctx.getHandler()):Reflect.getMetadata(HUMAN_ONLY,ctx.getHandler()))||
       (!assistantAdmin&&(user.role!=='editor'||!projectId))
     )) throw new ForbiddenException('Cette action n’est pas autorisée pour ce compte.');
-    req.actor={kind:human?'human':'assistant',name:assistantAdmin?declaredAssistantName(req.headers[assistantNameHeader]):user.name,projectIds:user.projectIds,role:user.role};
+    req.actor={kind:human?'human':'assistant',name:assistantAdmin?declaredAssistantName(req.headers[assistantNameHeader]):user.name,projectIds:user.projectIds,role:user.role,
+      ...(managed?{keyId:managed.id,keyName:managed.name}:{})};
+    if(managed)recordKeyUse(this.storage,managed.id,req.actor.name);
     return true;
   }
 }
@@ -360,7 +365,7 @@ export class AtriumController {
     const attachmentRows=taskRows.length ? await db.select(attachmentFields).from(attachments).where(inArray(attachments.taskId,taskRows.map(t=>t.id))).orderBy(asc(attachments.createdAt),asc(attachments.id)) : [];
     const [origin]=managesPortfolio(req.actor)?await (await this.db).select({id:projectDrafts.id}).from(projectDrafts)
       .where(eq(projectDrafts.projectId,project.id)).limit(1):[];
-    return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), taskDependencies:taskLinks, reviews:reviewRows, attachments:attachmentRows, memory };
+    return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), taskDependencies:taskLinks, reviews:reviewRows.map(keyNames()), attachments:attachmentRows, memory };
   }
   @Get(':projectId/report') async report(@Param('projectId') id:string,@Req() req:AtriumRequest) {
     const workspace=await this.read(id,req),db=await this.db;
@@ -550,7 +555,7 @@ export class AtriumController {
       db.select(attachmentFields).from(attachments).where(eq(attachments.taskId,task.id)).orderBy(asc(attachments.createdAt),asc(attachments.id)),
     ]);
     const links=await linksOf(db,task.id);
-    return {task:withRevision(task),epic:epicRows[0]??null,guidance:withWaiting(phaseGuidance(project,task),links.waitingOn),...links,reviews:reviewRows,attachments:attachmentRows};
+    return {task:withRevision(task),epic:epicRows[0]??null,guidance:withWaiting(phaseGuidance(project,task),links.waitingOn),...links,reviews:reviewRows.map(keyNames()),attachments:attachmentRows};
   }
   /** Finds a ticket of this project by id or code; a ticket of another project is never matched. */
   private async findTask(db:Db,projectId:string,ref:string){
@@ -610,7 +615,7 @@ export class AtriumController {
     const task=await this.loadTask(id,taskId),page=parse(historyPage,query),size=30;
     const entries=await (await this.db).select().from(taskAudit).where(eq(taskAudit.taskId,task.id))
       .orderBy(desc(taskAudit.createdAt),desc(taskAudit.id)).limit(size+1).offset(page*size);
-    return {entries:entries.slice(0,size),hasMore:entries.length>size};
+    return {entries:entries.slice(0,size).map(keyNames()),hasMore:entries.length>size};
   }
   /** People record a human review; an assistant records an AI review under its own name (AT-232), never a human one. */
   @HumanEdit()
@@ -624,7 +629,7 @@ export class AtriumController {
       const kind=actor.kind==='assistant'?'ai' as const:'human' as const;
       const reviewer=actor.kind==='owner'?data.reviewer!:actor.name;
       const selfReview=kind==='ai'&&(await this.cycleActors(tx,current.id)).includes(reviewer);
-      const [saved]=await tx.insert(reviews).values({...data,reviewer,kind,selfReview,taskId:current.id}).returning();
+      const [saved]=await tx.insert(reviews).values({...data,reviewer,kind,selfReview,taskId:current.id,keyId:auditFields(actor).keyId}).returning();
       await tx.insert(taskAudit).values({taskId:current.id,kind:'reviewed',...auditFields(actor),changes:{
         reviewKind:{before:null,after:kind},reviewer:{before:null,after:saved.reviewer},verdict:{before:null,after:saved.verdict},version:{before:null,after:saved.version},
         ...(selfReview?{selfReview:{before:null,after:true}}:{}),

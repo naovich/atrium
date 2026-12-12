@@ -47,7 +47,7 @@ export class AttachmentsController {
       const scope=reviewId?eq(attachments.reviewId,reviewId):and(eq(attachments.taskId,taskId),isNull(attachments.reviewId));
       const [{total}]=await tx.select({total:count()}).from(attachments).where(scope);
       if(total>=attachmentMaxCount)throw new ConflictException(`Limite atteinte : ${attachmentMaxCount} images maximum par ${reviewId?'revue':'ticket'}.`);
-      const [saved]=await tx.insert(attachments).values({taskId,reviewId,name:attachmentName(name,type),contentType:type,size:body.length,data:body,author:actor.actorName,source:actor.source})
+      const [saved]=await tx.insert(attachments).values({taskId,reviewId,name:attachmentName(name,type),contentType:type,size:body.length,data:body,author:actor.actorName,source:actor.source,keyId:actor.keyId})
         .returning(metadata);
       await tx.insert(taskAudit).values({taskId,kind:'updated',...actor,changes:{[reviewId?'reviewImage':'image']:{before:null,after:saved.name}}});
       return saved;
