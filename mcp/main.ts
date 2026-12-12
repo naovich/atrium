@@ -67,6 +67,12 @@ async function callApi(token:string,method:string,path:string,body?:unknown,acto
 if(key){
 const call=(method:string,path:string,body?:unknown,actor?:string)=>callApi(key,method,'/projects'+path,body,actor);
 server.registerTool('list_projects',{description:'Lister les projets accessibles à cet assistant.',inputSchema:{},annotations:{readOnlyHint:true}},()=>call('GET',''));
+server.registerTool('list_tickets',{description:'Lister les tickets par statut, tous projets accessibles confondus, en un seul appel (AT-272) : par exemple status=[\'doing\',\'ai_review\'] pour les tickets en cours. Chaque ticket renvoie son projet {id,name} et son epic éventuel, sans description ni historique ; la réponse donne aussi total, limit et offset. Préférer cet outil à read_project projet par projet pour savoir ce qui est en cours. Les projets archivés sont exclus sauf includeArchived.',inputSchema:{status:z.array(z.enum(stages)).min(1).optional(),projectId:id.optional(),priority:z.array(z.enum(priorities)).min(1).optional(),assignee:short.min(1).optional(),blocked:z.boolean().optional(),needsDecision:z.boolean().optional(),includeArchived:z.boolean().optional(),limit:z.number().int().min(1).max(500).optional(),offset:z.number().int().min(0).optional()},annotations:{readOnlyHint:true}},(filters)=>{
+  const query=new URLSearchParams();
+  for(const [name,value] of Object.entries(filters))if(value!==undefined)query.set(name,Array.isArray(value)?value.join(','):String(value));
+  const suffix=query.size?'?'+query.toString():'';
+  return callApi(key,'GET','/tickets'+suffix);
+});
 server.registerTool('read_project',{description:'Lire la description, les consignes par phase (phaseInstructions, requireReviewImage), le backlog, les liens entre tickets (taskDependencies : taskId dépend de dependsOnId), la mémoire, les revues et la liste des images jointes (attachments) d’un projet. Pour travailler sur un ticket, lire plutôt read_task, qui renvoie la consigne de sa phase.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId));
 server.registerTool('read_alerts',{description:'Consulter les alertes et les préférences de surveillance d’un projet autorisé.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/alerts'));
 server.registerTool('read_git_activity',{description:'Lire les dépôts et les derniers événements GitHub importés pour un projet.',inputSchema:{projectId:id},annotations:{readOnlyHint:true}},({projectId})=>call('GET','/'+projectId+'/github'));
