@@ -105,6 +105,7 @@ test('HTTPS owner session and live scoped assistant key lifecycle',async({browse
     await expect(page.getByText('Aucune clé créée.')).toBeVisible();
     expect((await stranger.request.get('/api/projects',{headers})).status()).toBe(401);
     await page.getByLabel('Droits').selectOption('admin');
+    await page.getByLabel('Nom de la clé').fill('Clé principale');
     await page.getByLabel('Je confirme cet accès étendu.').check();
     await page.getByRole('button',{name:'Créer une clé IA'}).click();
     await expect(keyField).toHaveValue(/^atrium_ia_[a-f0-9]{64}$/);
@@ -114,7 +115,24 @@ test('HTTPS owner session and live scoped assistant key lifecycle',async({browse
     const otherAi={...adminHeaders,'X-Atrium-Assistant-Name':encodeURIComponent('Étoile IA')};
     expect(readFileSync(keys,'utf8')).toBe('[]\n');
     expect(readFileSync(keys+'.admins','utf8')).not.toContain(universal);
-    expect((await ctx.request.post('/api/agent-keys',{headers:sessionHeaders,data:{name:'Double',role:'admin',projectIds:[]}})).status()).toBe(409);
+    // AT-271 : plusieurs clés universelles nommées, chacune révocable seule ; un nom déjà pris est refusé.
+    expect((await ctx.request.post('/api/agent-keys',{headers:sessionHeaders,data:{name:'clé PRINCIPALE',role:'admin',projectIds:[]}})).status()).toBe(409);
+    expect((await ctx.request.post('/api/agent-keys',{headers:sessionHeaders,data:{name:'',role:'admin',projectIds:[]}})).status()).toBe(400);
+    const second=await ctx.request.post('/api/agent-keys',{headers:sessionHeaders,data:{name:'Clé secondaire',role:'admin',projectIds:[]}});
+    expect(second.status()).toBe(201);
+    const secondKey=await second.json();
+    const secondHeaders={authorization:'Bearer '+secondKey.secret,'X-Atrium-Assistant-Name':'Second'};
+    const secondTask=await stranger.request.post('/api/projects/'+other+'/tasks',{headers:secondHeaders,data:{name:'Ticket de la clé secondaire'}});
+    expect(secondTask.status()).toBe(201);
+    const secondHistory=await stranger.request.get('/api/projects/'+other+'/tasks/'+(await secondTask.json()).id+'/history',{headers:alix});
+    expect(await secondHistory.json()).toMatchObject({entries:[{actorName:'Second',keyId:secondKey.id,keyName:'Clé secondaire'}]});
+    const listed=await (await ctx.request.get('/api/agent-keys',{headers:sessionHeaders})).json();
+    expect(listed.find((key:{id:string})=>key.id===secondKey.id)).toMatchObject({name:'Clé secondaire',role:'admin',lastAssistantName:'Second'});
+    expect((await ctx.request.delete('/api/agent-keys/'+secondKey.id,{headers:sessionHeaders})).status()).toBe(200);
+    expect((await stranger.request.get('/api/projects',{headers:secondHeaders})).status()).toBe(401);
+    expect((await stranger.request.get('/api/projects',{headers:alix})).status()).toBe(200);
+    const revokedHistory=await stranger.request.get('/api/projects/'+other+'/tasks/'+(await secondTask.json()).id+'/history',{headers:alix});
+    expect(await revokedHistory.json()).toMatchObject({entries:[{keyId:secondKey.id,keyName:'Clé révoquée'}]});
     expect((await stranger.request.get('/api/projects',{headers:adminHeaders})).status()).toBe(400);
     expect((await stranger.request.get('/api/projects',{headers:{...adminHeaders,'X-Atrium-Assistant-Name':'%0A'}})).status()).toBe(400);
     expect((await stranger.request.post('/api/agent-keys',{headers:alix,data:{name:'Double',role:'admin',projectIds:[]}})).status()).toBe(403);
@@ -142,6 +160,8 @@ test('HTTPS owner session and live scoped assistant key lifecycle',async({browse
     const aiReview=await stranger.request.post(taskPath+'/reviews',{headers:otherAi,data:{reviewer:'Humain',verdict:'approved',version:'test'}});
     expect(aiReview.status()).toBe(201);
     expect(await aiReview.json()).toMatchObject({kind:'ai',reviewer:'Étoile IA',selfReview:true});
+    const reviewed=await (await stranger.request.get(taskPath,{headers:alix})).json();
+    expect(reviewed.reviews[0]).toMatchObject({keyName:'Clé principale'});
     expect((await stranger.request.patch('/api/projects/'+createdProject.id,{headers:alix,data:{archived:true,expectedRevision:createdProject.revision}})).status()).toBe(200);
     page.once('dialog',dialog=>void dialog.accept());
     await page.getByRole('button',{name:'Révoquer'}).click();

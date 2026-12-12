@@ -41,11 +41,11 @@ export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
 /** `automation`: a change Atrium made by itself (AT-265 automatic move to En revue IA). */
 export type TaskAuditSource = 'local' | 'owner_key' | 'assistant' | 'human' | 'automation';
 export type TaskAuditKind = 'created' | 'updated' | 'reviewed';
-export interface TaskAuditEvent { id:string; taskId:string; actorName:string; source:TaskAuditSource; kind:TaskAuditKind; changes:Record<string,TaskChange>; createdAt:string }
+export interface TaskAuditEvent { id:string; taskId:string; actorName:string; source:TaskAuditSource; kind:TaskAuditKind; changes:Record<string,TaskChange>; createdAt:string; keyId?:string|null; keyName?:string|null }
 export const reviewKinds = ['human','ai'] as const;
 export type ReviewKind = typeof reviewKinds[number];
 /** A human review keeps the « Relu par » badge; an AI review (AT-232) is recorded by an assistant under its own name. */
-export interface Review { id:string; taskId:string; reviewer:string; verdict:'approved'|'changes'; version:string; notes:string; createdAt:string; kind:ReviewKind; selfReview:boolean }
+export interface Review { id:string; taskId:string; reviewer:string; verdict:'approved'|'changes'; version:string; notes:string; createdAt:string; kind:ReviewKind; selfReview:boolean; keyId?:string|null; keyName?:string|null }
 export const reviewKindLabels: Record<ReviewKind,string> = { human:'Revue humaine', ai:'Revue IA' };
 export const attachmentTypes = ['image/png','image/jpeg','image/webp','image/gif'] as const;
 export type AttachmentType = typeof attachmentTypes[number];

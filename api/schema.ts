@@ -58,6 +58,8 @@ export const taskAudit = pgTable('task_audit',{
   id:uuid('id').defaultRandom().primaryKey(), taskId:uuid('task_id').notNull().references(()=>tasks.id,{onDelete:'cascade'}),
   actorName:text('actor_name').notNull(), source:text('source').$type<TaskAuditSource>().notNull(),
   kind:text('kind').$type<TaskAuditKind>().notNull(),
+  /** AT-271: managed AI key used for this action (null for people, automation, static credentials and rows before AT-271). */
+  keyId:uuid('key_id'),
   changes:jsonb('changes').$type<Record<string,TaskChange>>().notNull(),
   createdAt:timestamp('created_at',{withTimezone:true}).default(sql`clock_timestamp()`).notNull(),
 },t=>[index('task_audit_time_idx').on(t.taskId,t.createdAt)]);
@@ -69,6 +71,8 @@ export const reviews = pgTable('reviews', {
   kind:text('kind').$type<ReviewKind>().default('human').notNull(),
   /** AI review recorded by the assistant that carried the ticket in its last cycle. */
   selfReview:boolean('self_review').default(false).notNull(),
+  /** AT-271: managed AI key that recorded this review. */
+  keyId:uuid('key_id'),
 }, t=>[index('reviews_task_idx').on(t.taskId),check('reviews_kind_valid',sql`${t.kind} in ('human','ai')`)]);
 const bytea=customType<{data:Buffer;driverData:Buffer|Uint8Array}>({
   dataType(){return 'bytea';},
@@ -80,9 +84,17 @@ export const attachments = pgTable('attachments', {
   reviewId:uuid('review_id').references(()=>reviews.id,{onDelete:'cascade'}),
   name:text('name').notNull(), contentType:text('content_type').notNull(), size:integer('size').notNull(),
   data:bytea('data').notNull(), author:text('author').notNull(), source:text('source').$type<TaskAuditSource>().notNull(), createdAt:time(),
+  /** AT-271: managed AI key that added this image. */
+  keyId:uuid('key_id'),
 }, t=>[index('attachments_task_idx').on(t.taskId),index('attachments_review_idx').on(t.reviewId),
   check('attachments_type_valid',sql`${t.contentType} in ('image/png','image/jpeg','image/webp','image/gif')`),
   check('attachments_size_valid',sql`${t.size} > 0 and ${t.size} <= 5242880`)]);
+/** AT-271: last use of each managed AI key, written at most once a minute per key. Keys themselves stay in the managed keys file. */
+export const agentKeyUsage = pgTable('agent_key_usage', {
+  keyId:uuid('key_id').primaryKey(),
+  lastUsedAt:timestamp('last_used_at',{withTimezone:true}).notNull(),
+  lastAssistantName:text('last_assistant_name').default('').notNull(),
+});
 export const projectMemory = pgTable('project_memory', {
   id:uuid('id').defaultRandom().primaryKey(), projectId:uuid('project_id').notNull().references(()=>projects.id,{onDelete:'cascade'}),
   kind:memoryKind('kind').notNull(), title:text('title').notNull(), notes:text('notes').notNull(),
