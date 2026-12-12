@@ -204,3 +204,38 @@ test('un collage trop long reste intégral et ne peut pas être enregistré par 
   await expect(page.getByRole('status')).toContainText('Brouillon enregistré');
   expect((await read()).notes===allowed).toBe(true);
 });
+
+test('supprimer un brouillon, converti ou non, sans toucher au projet créé',async({request,page})=>{
+  const marker='Brouillon à jeter '+randomUUID().slice(0,8);
+  const draft=await (await request.post('/api/drafts',{headers:owner,data:{title:marker,notes:'À effacer'}})).json();
+  const path='/api/drafts/'+draft.id;
+  expect((await request.delete(path)).status()).toBe(401);
+  for(const headers of [emptyScoped,humanScoped,intake])expect((await request.delete(path,{headers})).status()).toBe(403);
+  expect((await request.get(path,{headers:owner})).status()).toBe(200);
+  await page.goto('/brouillons/'+draft.id);
+  await page.getByLabel('Clé d’accès').fill(ownerKey);
+  await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
+  await expect(page.getByRole('heading',{name:marker})).toBeVisible();
+  page.once('dialog',dialog=>void dialog.dismiss());
+  await page.getByRole('button',{name:'Supprimer le brouillon'}).click();
+  await expect(page.getByRole('heading',{name:marker})).toBeVisible();
+  expect((await request.get(path,{headers:owner})).status()).toBe(200);
+  page.once('dialog',dialog=>{expect(dialog.message()).toContain('définitivement');void dialog.accept();});
+  await page.getByRole('button',{name:'Supprimer le brouillon'}).click();
+  await expect(page).toHaveURL(/\/brouillons$/);
+  await expect(page.getByRole('heading',{name:'Brouillons',exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:marker})).toHaveCount(0);
+  expect((await request.get(path,{headers:owner})).status()).toBe(404);
+  expect((await request.delete(path,{headers:owner})).status()).toBe(404);
+
+  const origin=await (await request.post('/api/drafts',{headers:owner,data:{notes:'Notes d’origine'}})).json();
+  const name='Projet gardé '+randomUUID().slice(0,8);
+  const project=await (await request.post('/api/drafts/'+origin.id+'/convert',{headers:owner,data:{name,description:'Reste après suppression',expectedRevision:origin.revision,tasks:['Garder']}})).json();
+  const removed=await request.delete('/api/drafts/'+origin.id,{headers:owner});
+  expect(removed.status()).toBe(200);
+  expect(await removed.json()).toEqual({deleted:true,id:origin.id,projectId:project.id});
+  const workspace=await (await request.get('/api/projects/'+project.id,{headers:owner})).json();
+  expect(workspace.project.name).toBe(name);
+  expect(workspace.tasks.map((task:{name:string})=>task.name)).toEqual(['Garder']);
+  expect(workspace.originDraftId).toBeUndefined();
+});
