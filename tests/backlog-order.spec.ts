@@ -47,6 +47,9 @@ test('le backlog conserve l’ordre et distingue la preuve de fin d’un épic',
   const updateStage=async(status:'done'|'todo')=>request.patch(base+'/tasks/'+second.id,{headers:auth,data:{status}});
   expect((await updateStage('done')).status()).toBe(200);
   await page.reload();await login();
+  // AT-274: a fully finished epic is hidden by default.
+  await expect(group).toHaveCount(0);
+  await page.getByRole('group',{name:'Afficher'}).getByText('Tout',{exact:true}).click();
   await expect(group.getByText('1 / 1 terminées')).toBeVisible();
   await expect(group.getByText('Épic terminé')).toHaveCount(0);
   await group.getByRole('button',{name:'Terminer l’épic'}).click();

@@ -532,10 +532,10 @@ export class AtriumController {
       checkRevision(current,expectedRevision,req.actor.kind==='human');
       const sibling=current.epicId?eq(tasks.epicId,current.epicId):isNull(tasks.epicId);
       const comparison=direction==='up'?sql`${tasks.sortOrder} < ${current.sortOrder}`:sql`${tasks.sortOrder} > ${current.sortOrder}`;
-      const sort=direction==='up'?desc:asc;
-      const [neighbor]=await tx.select().from(tasks).where(and(scope,sibling,comparison))
-        .orderBy(sort(tasks.sortOrder)).limit(1);
-      if(neighbor?.id!==neighborId)throw new ConflictException('L’ordre a changé entre-temps. Actualise le backlog.');
+      // AT-274: the neighbour is the next sibling the person sees, which may skip tickets hidden by the backlog filter;
+      // swapping with it keeps the hidden tickets where they are.
+      const [neighbor]=await tx.select().from(tasks).where(and(scope,sibling,comparison,eq(tasks.id,neighborId)));
+      if(!neighbor)throw new ConflictException('L’ordre a changé entre-temps. Actualise le backlog.');
       checkRevision(neighbor,expectedNeighborRevision,req.actor.kind==='human');
       const swap=async (a:typeof current,b:typeof current)=>{
         const [row]=await tx.update(tasks).set({sortOrder:b.sortOrder}).where(and(scope,eq(tasks.id,a.id))).returning();
