@@ -11,6 +11,7 @@ import { Storage } from './storage';
 import { targetedWatches } from './watch-schema';
 import { Alerts } from './alerts';
 import { GitHubApp } from './github-app';
+import { autoReviewFromPullRequest } from './auto-review';
 import { explicitGitProofLinks, gitProofReport } from '../shared/git-proof';
 import type { GitEvent } from '../shared/model';
 
@@ -91,7 +92,11 @@ export class GitHub {
         set:{kind:sql`excluded.kind`,title:sql`excluded.title`,link:sql`excluded.link`,status:sql`excluded.status`,ref:sql`excluded.ref`,occurredAt:sql`excluded.occurred_at`},
         setWhere:sql`excluded.occurred_at >= ${gitEvents.occurredAt}`,
       }).returning();
-      for(const event of accepted)await this.alerts.recordGit(tx,current.projectId,current.name,event,previous.get(event.sourceKey),webhook);
+      for(const event of accepted){
+        await this.alerts.recordGit(tx,current.projectId,current.name,event,previous.get(event.sourceKey),webhook);
+        // AT-265: an opened (or merged) pull request moves the tickets it names to En revue IA.
+        await autoReviewFromPullRequest(tx,this.alerts,current.projectId,event,previous.get(event.sourceKey));
+      }
       return accepted.length;
     });
   }
