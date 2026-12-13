@@ -63,6 +63,8 @@ test('la fiche protège les modifications concurrentes et reste consultable en l
   await page.getByRole('button',{name:'Enregistrer',exact:true}).click();
   await expect(page.getByRole('dialog').getByRole('alert')).toContainText('modifiée entre-temps');
   await expect(page.getByRole('textbox',{name:'Description',exact:true})).toHaveValue('Texte local à conserver');
+  // The local text was never saved: leaving asks first (AT-292).
+  page.once('dialog',d=>void d.accept());
   await page.getByRole('button',{name:'Annuler'}).click();
   await page.getByRole('button',{name:'Ticket du dialogue concurrent',exact:true}).click();
   await expect(page.getByRole('textbox',{name:'Description',exact:true})).toHaveValue('Changement de l’IA');

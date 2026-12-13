@@ -1,6 +1,6 @@
 import { AgentKeys } from './agent-keys';
 import { AttachmentList, ImagePicker, uploadImages } from './attachments';
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { epicStageLabels, epicStages, isCommitted, priorities, reviewKindLabels, type ReviewKind, stages, stageLabels, type Access, type AlertFeed, type Attachment, type Epic, type GitActivity, type Memory, type PortfolioProject, type Project, type Repository, type Stage, type PhaseInstructions, type Task, type TaskAuditEvent, type TaskChangeValue, type TaskDependency, type Workspace, waitingOn } from '../shared/model';
 import { repositoryProviderLabels, repositoryProviders, repositoryWebUrl } from '../shared/evidence';
@@ -36,8 +36,52 @@ const readBacklogFilter=():BacklogFilter=>{const saved=localStorage.getItem(back
 const plural=(n:number,word:string)=>n+' '+word+(n>1?'s':'');
 function str(data:FormData,key:string){ return String(data.get(key)??'').trim(); }
 
+type ExpandTarget={label:string;el:HTMLInputElement|HTMLTextAreaElement};
+/** Present only in forms whose text fields can open in the large editor (project, epic, task). */
+const ExpandContext=createContext<((target:ExpandTarget)=>void)|null>(null);
 function Field({label,name,value,wide,required,kind}:{label:string;name:string;value?:string;wide?:boolean;required?:boolean;kind?:string}){
-  return <label className="field">{label}{wide?<textarea name={name} defaultValue={value} required={required} rows={3}/>:<input name={name} defaultValue={value} required={required} type={kind??'text'}/>}</label>;
+  const expand=useContext(ExpandContext);
+  const field=<label className="field">{label}{wide?<textarea name={name} defaultValue={value} required={required} rows={3}/>:<input name={name} defaultValue={value} required={required} type={kind??'text'}/>}</label>;
+  if(!expand||kind)return field;
+  return <div className="expandable">{field}<button type="button" className="expand-button" title={'Agrandir « '+label+' »'} aria-label="Agrandir ce champ"
+    onClick={e=>{const el=e.currentTarget.parentElement?.querySelector<HTMLInputElement|HTMLTextAreaElement>('input,textarea');if(el)expand({label,el});}}>⤢</button></div>;
+}
+const leaveMessage='Des modifications ne sont pas enregistrées. Fermer sans les enregistrer ?';
+/** Large editor for one text field. « Enregistrer » saves the whole form at once. */
+function ExpandEditor({label,initial,multiline,readOnly,busy,error,save,close}:{label:string;initial:string;multiline:boolean;readOnly:boolean;busy:boolean;error:string;save:(text:string)=>void;close:()=>void}){
+  const ref=useRef<HTMLDialogElement>(null),area=useRef<HTMLTextAreaElement>(null);
+  const [text,setText]=useState(initial);
+  const pressed=useRef(false);
+  useEffect(()=>{
+    const dialog=ref.current;
+    dialog?.showModal();
+    const el=area.current;
+    if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);el.scrollTop=el.scrollHeight;}
+    return ()=>dialog?.close();
+  },[]);
+  const tryClose=()=>{if(busy)return;if(readOnly||text===initial||window.confirm(leaveMessage))close();};
+  const submit=()=>{if(!busy&&!readOnly)save(text);};
+  return <dialog ref={ref} className="expand-editor" aria-labelledby="expand-title" onCancel={e=>{e.preventDefault();e.stopPropagation();tryClose();}}
+    onMouseDown={e=>{e.stopPropagation();pressed.current=e.target===ref.current;}} onClick={e=>{e.stopPropagation();if(pressed.current&&e.target===ref.current)tryClose();pressed.current=false;}}>
+    <div className="dialog-form expand-form">
+      <header className="dialog-head"><h2 id="expand-title">{label}</h2><button className="quiet" type="button" disabled={busy} onClick={tryClose} aria-label="Fermer la grande fenêtre">×</button></header>
+      <div className="expand-body">
+        <textarea ref={area} aria-label={label} value={text} readOnly={readOnly} onChange={e=>setText(multiline?e.target.value:e.target.value.replace(/\s*\n\s*/g,' '))}
+          onKeyDown={e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();submit();}}}/>
+        {error&&<p role="alert" className="notice failure">{error}</p>}
+      </div>
+      <footer className="dialog-foot">
+        {!readOnly&&<span className="hint expand-hint">Ctrl/Cmd+Entrée pour enregistrer</span>}
+        <button type="button" className="soft" onClick={tryClose} disabled={busy}>{readOnly?'Fermer':'Annuler'}</button>
+        {!readOnly&&<button type="button" className="primary" onClick={submit} disabled={busy}>{busy?'Enregistrement…':'Enregistrer'}</button>}
+      </footer>
+    </div>
+  </dialog>;
+}
+/** Text of every field, so closing can tell whether anything changed since the form was opened or saved. */
+function formSnapshot(form:HTMLFormElement|null){
+  if(!form)return '';
+  return JSON.stringify([...new FormData(form).entries()].map(([k,v])=>[k,typeof v==='string'?v:v.name+':'+v.size]));
 }
 const instructionField=(stage:Stage)=>'instruction_'+stage;
 function readInstructions(data:FormData):PhaseInstructions{
@@ -212,12 +256,35 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerK
     };
   },[]);
   const readOnly=access?.role==='reader';
+  const formRef=useRef<HTMLFormElement>(null),baseline=useRef('');
+  const [expanded,setExpanded]=useState<ExpandTarget&{initial:string}|null>(null);
+  const first=useRef(true);
+  useEffect(()=>{
+    // On open, and after a save that keeps the window open: the saved state becomes the reference.
+    baseline.current=formSnapshot(formRef.current);
+    if(first.current){first.current=false;return;}
+    setExpanded(null);
+  },[editor]);
+  const tryClose=()=>{if(busy)return;if(readOnly||formSnapshot(formRef.current)===baseline.current||window.confirm(leaveMessage))close();};
+  const pressed=useRef(false);
+  const expandable=editor.kind==='project'||editor.kind==='epic'||editor.kind==='task';
+  const openExpand=useCallback((target:ExpandTarget)=>setExpanded({...target,initial:target.el.value}),[]);
+  function saveExpanded(text:string){
+    const form=formRef.current;
+    if(!expanded||!form)return;
+    expanded.el.value=text;
+    if(!form.checkValidity()){setExpanded(null);form.reportValidity();return;}
+    form.dataset.stay='1';
+    form.requestSubmit();
+  }
   const taskImages=editor.kind==='task'&&editor.item?workspace?.attachments.filter(a=>a.taskId===editor.item!.id&&!a.reviewId)??[]:[];
   const name=readOnly?'Consulter la tâche':editor.kind==='project'?(editor.item?'Modifier le projet':editor.parentId?'Nouveau sous-projet':'Nouveau projet'):editor.kind==='epic'?(editor.item?'Modifier l’epic':'Nouvel epic'):editor.kind==='epicCompletion'?(editor.item.closedAt?'Rouvrir l’épic':'Terminer l’épic'):editor.kind==='task'?(editor.item?'Modifier la tâche':'Nouvelle tâche'):editor.kind==='review'?'Consigner une revue humaine':editor.item?'Corriger la note':'Ajouter à la mémoire';
-  return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();if(!busy)close();}}>
-    <form onSubmit={submit} className="dialog-form">
-      <header className="dialog-head"><h2 id="dialog-title">{name}</h2><button className="quiet" type="button" disabled={busy} onClick={close} aria-label="Fermer">×</button></header>
-      <fieldset className="dialog-body" disabled={readOnly}>
+  return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();tryClose();}}
+    onMouseDown={e=>{pressed.current=e.target===ref.current;}} onClick={e=>{if(pressed.current&&e.target===ref.current)tryClose();pressed.current=false;}}>
+    <ExpandContext.Provider value={expandable?openExpand:null}>
+    <form ref={formRef} onSubmit={submit} className="dialog-form">
+      <header className="dialog-head"><h2 id="dialog-title">{name}</h2><button className="quiet" type="button" disabled={busy} onClick={tryClose} aria-label="Fermer">×</button></header>
+      <div className="dialog-body"><fieldset className="dialog-fields" disabled={readOnly}>
         {editor.kind==='project'&&<>
           <Field label="Nom du projet" name="name" value={editor.item?.name} required/>
           <Field label="Description globale" name="description" value={editor.item?.description} wide required/>
@@ -268,7 +335,7 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerK
           {workspace&&editor.item&&<TaskDependencies task={editor.item} workspace={workspace} readOnly={readOnly} link={link}/>}
           <div className="check-row"><label><input type="checkbox" name="blocked" defaultChecked={editor.item?.blocked}/> Bloquée</label><label><input type="checkbox" name="needsDecision" defaultChecked={editor.item?.needsDecision}/> À valider</label></div>
           {workspace&&<AttachmentList projectId={workspace.project.id} items={taskImages} ownerKey={ownerKey} onDelete={readOnly?undefined:removeImage}/>}
-          {!readOnly&&<ImagePicker existing={taskImages.length} label="Ajouter une image"/>}
+          {!readOnly&&<ImagePicker key={editor.item?.revision??'new'} existing={taskImages.length} label="Ajouter une image"/>}
         </>}
         {editor.kind==='review'&&<>
           <p>Cette revue n’est pas nécessaire pour terminer la tâche.</p>
@@ -286,9 +353,12 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerK
           {!editor.item&&(access?.kind!=='owner'?<p>Auteur : {access?.name}</p>:<Field label="Auteur" name="author" required/>)}
         </>}
         {error&&<p role="alert" className="notice failure">{error}</p>}
-      </fieldset>
-      <footer className="dialog-foot"><button type="button" className="soft" onClick={close} disabled={busy}>{readOnly?'Fermer':'Annuler'}</button>{!readOnly&&<button type="submit" className="primary" disabled={busy}>{busy?'Enregistrement…':'Enregistrer'}</button>}</footer>
+      </fieldset></div>
+      <footer className="dialog-foot"><button type="button" className="soft" onClick={tryClose} disabled={busy}>{readOnly?'Fermer':'Annuler'}</button>{!readOnly&&<button type="submit" className="primary" disabled={busy}>{busy?'Enregistrement…':'Enregistrer'}</button>}</footer>
     </form>
+    </ExpandContext.Provider>
+    {expanded&&<ExpandEditor label={expanded.label} initial={expanded.initial} multiline={expanded.el instanceof HTMLTextAreaElement} readOnly={readOnly} busy={busy} error={error}
+      save={saveExpanded} close={()=>setExpanded(null)}/>}
   </dialog>;
 }
 
@@ -572,7 +642,8 @@ function App(){
   }
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); if(!editor||busy||!writable)return;
-    const d=new FormData(e.currentTarget); const f=(...keys:string[])=>Object.fromEntries(keys.map(k=>[k,str(d,k)]));
+    const form=e.currentTarget,stay=form.dataset.stay==='1';delete form.dataset.stay;
+    const d=new FormData(form); const f=(...keys:string[])=>Object.fromEntries(keys.map(k=>[k,str(d,k)]));
     let path='/projects'+(workspace?'/'+workspace.project.id:'');
     let method='POST';let body:unknown;
     const ifCurrent=editor.kind==='project'||editor.kind==='epic'||editor.kind==='task'
@@ -609,6 +680,20 @@ function App(){
       const target='/projects/'+workspace.project.id+(editor.kind==='review'?'/reviews/':'/tasks/')+saved.id;
       const failures=await uploadImages(target,images,key);
       if(failures.length)setError((editor.kind==='review'?'Revue enregistrée':'Ticket enregistré')+', mais certaines images n’ont pas été envoyées. '+failures.join(' · '));
+    }
+    // Saved from the large editor: keep the window open on the fresh item, so editing can go on.
+    if(stay&&workspace&&(editor.kind==='task'||editor.kind==='epic'||(editor.kind==='project'&&saved.id===workspace.project.id))){
+      setBusy(false);setReport(null);
+      try{
+        const fresh=await api<Workspace>('/projects/'+workspace.project.id);
+        if(readRoute(location.pathname).projectId===fresh.project.id)setWorkspace(fresh);
+        if(editor.kind==='project')setProjects(await api<PortfolioProject[]>('/projects'));
+        const next:Editor|null|undefined=editor.kind==='task'?(t=>t&&{kind:'task',item:t})(fresh.tasks.find(t=>t.id===saved.id))
+          :editor.kind==='epic'?(ep=>ep&&{kind:'epic',item:ep})(fresh.epics.find(ep=>ep.id===saved.id))
+          :{kind:'project',item:fresh.project};
+        setEditor(next??null);
+      }catch{setEditor(null);setError('Modification enregistrée. Le rechargement de la vue a échoué.');}
+      return;
     }
     setEditor(null);setBusy(false);setReport(null);
     try{
