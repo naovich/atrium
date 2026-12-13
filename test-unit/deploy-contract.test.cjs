@@ -170,3 +170,9 @@ test('the workflow retries only reaching the server, never the remote deploy scr
   assert.match(workflow, /ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4/);
   assert.match(workflow, /needs: publish[\s\S]*timeout-minutes: 20/);
 });
+
+test('production publishes the app only on the host loopback, never on all interfaces', () => {
+  const compose = fs.readFileSync(join(__dirname, '..', 'compose.production.yaml'), 'utf8');
+  const published = [...compose.matchAll(/^\s*-\s*"?([^"\n]*:\d+:\d+)"?\s*$/gm)].map(m => m[1]);
+  assert.deepEqual(published, ['127.0.0.1:3000:3000']);
+});
