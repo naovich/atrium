@@ -24,6 +24,8 @@ services:
     volumes:
       - ./secrets/owner.sha256:/run/atrium/owner.sha256:ro
       - ./state:/var/lib/atrium
+    ports:
+      - "127.0.0.1:3000:3000"
     networks:
       default: {}
       nginx_default:
