@@ -362,6 +362,23 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerK
   </dialog>;
 }
 
+/** AT-542: a plain Oui / Non question in an Atrium window, instead of the browser's own box. */
+function ConfirmDialog({title,yes,no,busy,close,confirm,children}:{title:string;yes:string;no:string;busy:boolean;close:()=>void;confirm:()=>void;children:ReactNode}){
+  const ref=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    const dialog=ref.current,opener=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    dialog?.showModal();
+    return ()=>{dialog?.close();if(opener?.isConnected)opener.focus();};
+  },[]);
+  return <dialog ref={ref} aria-labelledby="confirm-title" className="confirm-dialog" onCancel={e=>{e.preventDefault();close();}}>
+    <div className="dialog-form">
+      <header className="dialog-head"><h2 id="confirm-title">{title}</h2></header>
+      <div className="dialog-body">{children}</div>
+      <footer className="dialog-foot"><button type="button" className="soft" autoFocus disabled={busy} onClick={close}>{no}</button><button type="button" className="primary danger-fill" disabled={busy} onClick={confirm}>{yes}</button></footer>
+    </div>
+  </dialog>;
+}
+
 const portfolioFilters=['all','active','archived','blocked','decision'] as const;
 type PortfolioFilter=typeof portfolioFilters[number];
 const portfolioFilterLabels:Record<PortfolioFilter,string>={all:'Tous',active:'Actifs',archived:'Archivés',blocked:'Avec blocages',decision:'Avec décisions attendues'};
@@ -407,7 +424,7 @@ function App(){
   const taskSearchInput=useRef<HTMLInputElement>(null);
   const searchProject=useRef<string|null>(readRoute(location.pathname).projectId);
   const menuButton=useRef<HTMLButtonElement>(null);
-  const [trashNotice,setTrashNotice]=useState(''),[trashError,setTrashError]=useState('');
+  const [trashNotice,setTrashNotice]=useState(''),[trashError,setTrashError]=useState(''),[confirmDelete,setConfirmDelete]=useState<Task|null>(null);
   useEffect(()=>{setMenuOpen(false);setStageFilter('all');setBoardNotice('');setTrashNotice('');setTrashError('');},[route]);
   const {view,projectId}=route;
   const [production,setProduction]=useState(false),[signedIn,setSignedIn]=useState(false);
@@ -644,12 +661,11 @@ function App(){
   /** AT-542: the ticket leaves every list but keeps its status, epic and place for a restore. */
   async function trashTask(task:Task){
     if(!workspace||busy)return;
-    const reason=window.prompt('Mettre '+task.code+' « '+task.name+' » à la corbeille ?\nRaison (facultative) :','');
-    if(reason===null)return;
+    // No confirmation: the ticket can be restored from the trash.
     const id=workspace.project.id;
     setEditError('');setBusy(true);
     try{
-      await api('/projects/'+id+'/tasks/'+task.id+'/trash','POST',{reason:reason.trim()||undefined,expectedRevision:task.revision});
+      await api('/projects/'+id+'/tasks/'+task.id+'/trash','POST',{expectedRevision:task.revision});
       const fresh=await api<Workspace>('/projects/'+id);
       if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);
       setEditor(null);
@@ -659,7 +675,6 @@ function App(){
   }
   async function trashAction(task:Task,action:'restore'|'delete'){
     if(!workspace||busy)return;
-    if(action==='delete'&&!window.confirm('Supprimer définitivement '+task.code+' « '+task.name+' » ?\nSes revues, son historique, ses images et ses liens seront effacés. Cette action est irréversible.'))return;
     const id=workspace.project.id;
     setTrashError('');setTrashNotice('');setBusy(true);
     try{
@@ -1169,7 +1184,7 @@ function App(){
               {t.trashReason&&<p className="preserve">Raison : {t.trashReason}</p>}
               {writable&&<div className="actions">
                 <button type="button" className="soft" disabled={busy} onClick={()=>void trashAction(t,'restore')}>Restaurer</button>
-                {access?.kind!=='assistant'&&<button type="button" className="soft danger" disabled={busy} onClick={()=>void trashAction(t,'delete')}>Supprimer définitivement</button>}
+                {access?.kind!=='assistant'&&<button type="button" className="soft danger" disabled={busy} onClick={()=>setConfirmDelete(t)}>Supprimer définitivement</button>}
               </div>}
             </li>)}
           </ul>}
@@ -1179,6 +1194,11 @@ function App(){
         </section>}
       </>}
     </main>
+    {confirmDelete&&<ConfirmDialog title="Supprimer définitivement ?" yes="Oui" no="Non" busy={busy}
+      close={()=>setConfirmDelete(null)} confirm={()=>{const t=confirmDelete;setConfirmDelete(null);void trashAction(t,'delete');}}>
+      <p><code>{confirmDelete.code}</code> {confirmDelete.name}</p>
+      <p>Ses revues, son historique, ses images et ses liens seront effacés. Cette action est irréversible.</p>
+    </ConfirmDialog>}
     {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy} access={access} ownerKey={key} removeImage={removeImage} link={linkTask} trash={t=>void trashTask(t)}/>}
   </div>;
 }

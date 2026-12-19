@@ -115,25 +115,32 @@ test('interface : mettre à la corbeille depuis la fiche, restaurer, supprimer d
   await page.getByLabel('Clé d’accès').fill(ownerKey);
   await page.getByRole('button',{name:'Ouvrir Atrium'}).click();
   await page.getByRole('button',{name:'Ticket UI à jeter'}).first().click();
-  page.once('dialog',d=>void d.accept('Plus utile'));
+  // No question asked: the ticket can come back from the trash.
+  page.once('dialog',()=>{throw new Error('Aucune boîte de dialogue attendue');});
   await page.getByRole('button',{name:'Mettre à la corbeille'}).click();
   await expect(page.getByRole('status').filter({hasText:a.code+' est à la corbeille.'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Ticket UI à jeter'})).toHaveCount(0);
 
   await page.getByRole('link',{name:/Corbeille \(1\)/}).click();
   const card=page.locator('#task-'+a.id);
-  await expect(card).toContainText('Raison : Plus utile');
+  await expect(card).toContainText('Mis à la corbeille par');
   await card.getByRole('button',{name:'Restaurer'}).click();
   await expect(page.getByText(a.code+' est restauré dans « À faire ».')).toBeVisible();
   await expect(page.getByText('La corbeille est vide.')).toBeVisible();
 
   await page.getByRole('link',{name:'Tâches',exact:true}).click();
   await page.getByRole('button',{name:'Ticket UI à jeter'}).first().click();
-  page.once('dialog',d=>void d.accept(''));
   await page.getByRole('button',{name:'Mettre à la corbeille'}).click();
   await page.getByRole('link',{name:'Voir la corbeille'}).click();
-  page.once('dialog',d=>void d.accept());
+  // Deleting asks Oui / Non in an Atrium window; Non keeps the ticket.
   await page.locator('#task-'+a.id).getByRole('button',{name:'Supprimer définitivement'}).click();
+  const confirm=page.getByRole('dialog',{name:'Supprimer définitivement ?'});
+  await expect(confirm).toContainText(a.code);
+  await confirm.getByRole('button',{name:'Non'}).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(page.locator('#task-'+a.id)).toBeVisible();
+  await page.locator('#task-'+a.id).getByRole('button',{name:'Supprimer définitivement'}).click();
+  await page.getByRole('dialog',{name:'Supprimer définitivement ?'}).getByRole('button',{name:'Oui'}).click();
   await expect(page.getByText(a.code+' est supprimé définitivement.')).toBeVisible();
   expect((await request.get('/api/projects/'+p.id+'/tasks/'+a.id,{headers:owner})).status()).toBe(404);
 });
