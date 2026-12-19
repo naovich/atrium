@@ -3,7 +3,7 @@ import { and, count, eq, getTableColumns, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { attachmentMaxBytes, attachmentMaxCount, type AttachmentType } from '../shared/model';
 import { sniffImage } from '../shared/image';
-import { AccessGuard, auditFields, HumanEdit, type Actor } from './projects';
+import { AccessGuard, auditFields, HumanEdit, notTrashed, type Actor } from './projects';
 import { attachments, reviews, taskAudit, tasks } from './schema';
 import { Storage } from './storage';
 
@@ -42,8 +42,9 @@ export class AttachmentsController {
     const actor=auditFields(req.actor),db=await this.storage.db;
     return db.transaction(async tx=>{
       // Lock the task so two concurrent uploads cannot exceed the limit.
-      const [task]=await tx.select({id:tasks.id}).from(tasks).where(and(eq(tasks.id,taskId),eq(tasks.projectId,projectId))).for('update');
+      const [task]=await tx.select({id:tasks.id,code:tasks.code,trashedAt:tasks.trashedAt}).from(tasks).where(and(eq(tasks.id,taskId),eq(tasks.projectId,projectId))).for('update');
       if(!task)throw new NotFoundException('Tâche introuvable.');
+      notTrashed(task);
       const scope=reviewId?eq(attachments.reviewId,reviewId):and(eq(attachments.taskId,taskId),isNull(attachments.reviewId));
       const [{total}]=await tx.select({total:count()}).from(attachments).where(scope);
       if(total>=attachmentMaxCount)throw new ConflictException(`Limite atteinte : ${attachmentMaxCount} images maximum par ${reviewId?'revue':'ticket'}.`);

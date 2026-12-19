@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gt, inArray, lte, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { alerts, gitEvents, projects, repositories, tasks, watches } from './schema';
 import { targetedWatches, reportSchedules } from './watch-schema';
@@ -192,7 +192,7 @@ export class TargetedWatch implements OnModuleInit,OnModuleDestroy {
       const [config]=await tx.select().from(reportSchedules).where(and(eq(reportSchedules.id,id),eq(reportSchedules.enabled,true),lte(reportSchedules.nextRunAt,now))).for('update');
       if(!config)return;
       const scope=await tx.select().from(projects).where(and(inArray(projects.id,config.projectIds),eq(projects.archived,false))).orderBy(asc(projects.name));
-      const rows=scope.length?await tx.select().from(tasks).where(inArray(tasks.projectId,scope.map(p=>p.id))):[];
+      const rows=scope.length?await tx.select().from(tasks).where(and(inArray(tasks.projectId,scope.map(p=>p.id)),isNull(tasks.trashedAt))):[];
       const report:ReportSnapshot={generatedAt:now.toISOString(),projects:scope.map(p=>{
         const found=rows.filter(t=>t.projectId===p.id),open=found.filter(t=>t.status!=='done');
         return {id:p.id,name:p.name,nextAction:p.nextAction,backlog:open.filter(t=>t.status==='backlog').length,todo:open.filter(t=>t.status==='todo').length,

@@ -19,7 +19,7 @@ import { ScheduledReportsPanel, TargetedWatchPanel } from './watch-panels';
 
 type GithubConnection = {state:'unavailable'|'unregistered'|'uninstalled'|'connected';installUrl?:string;accounts?:{login:string;selection:'all'|'selected'}[]};
 type Editor = {kind:'project';item?:Project;parentId?:string}|{kind:'epic';item?:Epic}|{kind:'epicCompletion';item:Epic}|{kind:'task';item?:Task;epicId?:string}|{kind:'review';item:Task}|{kind:'memory';item?:Memory};
-const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire', git:'Activité Git', alerts:'Alertes'};
+const viewLabels: Record<View,string> = {portfolio:'Vue d’ensemble', project:'Fiche projet', backlog:'Backlog', board:'Tâches', memory:'Mémoire', git:'Activité Git', alerts:'Alertes', trash:'Corbeille'};
 const pLabels={high:'Haute',normal:'Normale',low:'Basse'};
 const kindLabels={decision:'Décision',finding:'Constat',blocker:'Blocage'};
 /** AT-264: dates in the ticket detail, to the minute, in the browser's time zone. */
@@ -243,7 +243,7 @@ function TaskCode({code}:{code:string}){
     {notice&&<span className="task-code-notice" role="status">{notice}</span>}
   </div>;
 }
-function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerKey,removeImage,link}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean;access:Access|null;ownerKey:string;removeImage:(item:Attachment)=>Promise<void>;link:(task:Task,dependsOn:string,method:'POST'|'DELETE')=>Promise<boolean>}){
+function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerKey,removeImage,link,trash}:{editor:Editor;workspace:Workspace|null;projects:Project[];close:()=>void;submit:(event:FormEvent<HTMLFormElement>)=>void;error:string;busy:boolean;access:Access|null;ownerKey:string;removeImage:(item:Attachment)=>Promise<void>;link:(task:Task,dependsOn:string,method:'POST'|'DELETE')=>Promise<boolean>;trash:(task:Task)=>void}){
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     const dialog=ref.current;
@@ -354,7 +354,7 @@ function Dialog({editor,workspace,projects,close,submit,error,busy,access,ownerK
         </>}
         {error&&<p role="alert" className="notice failure">{error}</p>}
       </fieldset></div>
-      <footer className="dialog-foot"><button type="button" className="soft" onClick={tryClose} disabled={busy}>{readOnly?'Fermer':'Annuler'}</button>{!readOnly&&<button type="submit" className="primary" disabled={busy}>{busy?'Enregistrement…':'Enregistrer'}</button>}</footer>
+      <footer className="dialog-foot">{!readOnly&&editor.kind==='task'&&editor.item&&<button type="button" className="soft danger dialog-foot-start" disabled={busy} onClick={()=>trash(editor.item!)}>Mettre à la corbeille</button>}<button type="button" className="soft" onClick={tryClose} disabled={busy}>{readOnly?'Fermer':'Annuler'}</button>{!readOnly&&<button type="submit" className="primary" disabled={busy}>{busy?'Enregistrement…':'Enregistrer'}</button>}</footer>
     </form>
     </ExpandContext.Provider>
     {expanded&&<ExpandEditor label={expanded.label} initial={expanded.initial} multiline={expanded.el instanceof HTMLTextAreaElement} readOnly={readOnly} busy={busy} error={error}
@@ -407,7 +407,8 @@ function App(){
   const taskSearchInput=useRef<HTMLInputElement>(null);
   const searchProject=useRef<string|null>(readRoute(location.pathname).projectId);
   const menuButton=useRef<HTMLButtonElement>(null);
-  useEffect(()=>{setMenuOpen(false);setStageFilter('all');setBoardNotice('');},[route]);
+  const [trashNotice,setTrashNotice]=useState(''),[trashError,setTrashError]=useState('');
+  useEffect(()=>{setMenuOpen(false);setStageFilter('all');setBoardNotice('');setTrashNotice('');setTrashError('');},[route]);
   const {view,projectId}=route;
   const [production,setProduction]=useState(false),[signedIn,setSignedIn]=useState(false);
   const ready=local||signedIn||!!key;
@@ -639,6 +640,35 @@ function App(){
       if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);
       return true;
     }catch(e){setEditError((e as Error).message);return false;}
+  }
+  /** AT-542: the ticket leaves every list but keeps its status, epic and place for a restore. */
+  async function trashTask(task:Task){
+    if(!workspace||busy)return;
+    const reason=window.prompt('Mettre '+task.code+' « '+task.name+' » à la corbeille ?\nRaison (facultative) :','');
+    if(reason===null)return;
+    const id=workspace.project.id;
+    setEditError('');setBusy(true);
+    try{
+      await api('/projects/'+id+'/tasks/'+task.id+'/trash','POST',{reason:reason.trim()||undefined,expectedRevision:task.revision});
+      const fresh=await api<Workspace>('/projects/'+id);
+      if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);
+      setEditor(null);
+      setTrashNotice(task.code+' est à la corbeille.');
+    }catch(e){setEditError((e as Error).message);}
+    finally{setBusy(false);}
+  }
+  async function trashAction(task:Task,action:'restore'|'delete'){
+    if(!workspace||busy)return;
+    if(action==='delete'&&!window.confirm('Supprimer définitivement '+task.code+' « '+task.name+' » ?\nSes revues, son historique, ses images et ses liens seront effacés. Cette action est irréversible.'))return;
+    const id=workspace.project.id;
+    setTrashError('');setTrashNotice('');setBusy(true);
+    try{
+      await api('/projects/'+id+'/tasks/'+task.id+(action==='restore'?'/restore':''),action==='restore'?'POST':'DELETE');
+      const fresh=await api<Workspace>('/projects/'+id);
+      if(readRoute(location.pathname).projectId===id)setWorkspace(fresh);
+      setTrashNotice(action==='restore'?task.code+' est restauré dans « '+stageLabels[task.status]+' ».':task.code+' est supprimé définitivement.');
+    }catch(e){setTrashError((e as Error).message);}
+    finally{setBusy(false);}
   }
   async function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault(); if(!editor||busy||!writable)return;
@@ -931,7 +961,7 @@ function App(){
       <p className="sidebar-label">ESPACE DE TRAVAIL</p>
       <nav id="atrium-navigation" aria-label="Navigation principale">
         {(Object.keys(viewLabels) as View[]).map((v,i)=>{
-          const label=<><span aria-hidden="true">{['⌂','◇','≡','▥','○','↗','◉'][i]}</span>{viewLabels[v]}</>;
+          const label=<><span aria-hidden="true">{['⌂','◇','≡','▥','○','↗','◉','⌫'][i]}</span>{viewLabels[v]}{v==='trash'&&projectId&&workspace?.project.id===projectId&&workspace.trash.length>0&&' ('+workspace.trash.length+')'}</>;
           if(ready&&v==='portfolio')return <a key={v} href="/" onClick={follow} aria-current={v===view&&!draftPage?'page':undefined}>{label}</a>;
           if(ready&&projectId&&v!=='portfolio')return <a key={v} href={projectPath(projectId,v)} onClick={follow} aria-current={v===view?'page':undefined}>{label}</a>;
           return <span className="nav-disabled" aria-disabled="true" key={v}>{label}</span>;
@@ -949,7 +979,7 @@ function App(){
         navigate={navigate} onDirty={reportDraftDirty} onConverted={()=>{void api<PortfolioProject[]>('/projects').then(setProjects).catch(()=>{});}}/>:
         <section className="panel"><h1>Brouillons</h1><p>Cette section est réservée au propriétaire.</p><a href="/" onClick={follow}>Retour au portefeuille</a></section>):<>
         {projectId&&<a href={workspace?.parent?projectPath(workspace.parent.id):'/'} onClick={follow} className="text-button project-back"><span aria-hidden="true">←</span> {workspace?.parent?'Retour à '+workspace.parent.name:'Retour aux projets'}</a>}
-        <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name||'Fiche projet':viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
+        <header className="top"><div><p className="eyebrow">{view==='portfolio'?'PORTEFEUILLE':workspace?.project.name}</p><h1>{view==='portfolio'?'Portefeuille de projets':view==='project'?workspace?.project.name||'Fiche projet':viewLabels[view]}</h1><p>{view==='portfolio'?'Suis les projets, les décisions et la prochaine action.':view==='project'?'Description, progression et décisions.':view==='backlog'?'Organise les tâches par objectif.':view==='board'?'Retrouve les mêmes tâches, par statut.':view==='git'?'Dépôts liés et événements importés en lecture seule.':view==='alerts'?'Choisis les événements qui demandent ton attention.':view==='trash'?'Tickets retirés, à restaurer ou à supprimer définitivement.':'Garde les raisons et les preuves, pas seulement les résultats.'}</p></div>
         {view==='portfolio'?(owner&&<button className="primary" onClick={()=>edit({kind:'project'})}>＋ Ajouter un projet</button>):view==='project'?(writable&&<button className="soft" onClick={()=>workspace&&edit({kind:'project',item:workspace.project})}>Modifier le projet</button>):view==='backlog'?(writable&&<div className="actions"><button className="soft" onClick={()=>edit({kind:'task'})}>Nouvelle tâche</button><button className="primary" onClick={()=>edit({kind:'epic'})}>＋ Nouvel epic</button></div>):view==='board'?(writable&&<button className="primary" onClick={()=>edit({kind:'task'})}>＋ Nouvelle tâche</button>):view==='memory'?(writable&&<button className="primary" onClick={()=>edit({kind:'memory'})}>＋ Ajouter une note</button>):null}</header>
         {error&&<p className="notice failure" role="alert">{error}</p>}{workspace&&(()=>{
           // Shown while the started ticket still waits; it goes away once its prerequisites are done.
@@ -1126,12 +1156,30 @@ function App(){
             {a.read?<span className="badge">Lue</span>:owner&&<button className="text-button" onClick={()=>void readAlert(a.id)}>Marquer comme lue</button>}</article>)}
           </section>
         </>}
+        {trashNotice&&view!=='trash'&&<p role="status" className="notice">{trashNotice} <a href={projectPath(workspace?.project.id??'', 'trash')} onClick={follow}>Voir la corbeille</a></p>}
+        {view==='trash'&&workspace&&<section className="panel trash" aria-label="Corbeille">
+          <p>Les tickets à la corbeille n’apparaissent plus sur le tableau, le backlog ni dans les listes. Ils gardent leur statut, leur épique et leur place : « Restaurer » les y remet.{access?.kind!=='assistant'&&' La suppression définitive efface aussi leurs revues, leur historique et leurs images.'}</p>
+          {trashNotice&&<p role="status" className="notice success">{trashNotice}</p>}
+          {trashError&&<p role="alert" className="notice failure">{trashError}</p>}
+          {workspace.trash.length===0?<p className="empty">La corbeille est vide.</p>:<ul className="trash-list">
+            {workspace.trash.map(t=><li key={t.id} className="task-card" id={'task-'+t.id}>
+              <p><code>{t.code}</code> <strong>{t.name}</strong></p>
+              <div className="tags"><span className="badge">{stageLabels[t.status]}</span>{t.epicId&&<span className="badge">{workspace.epics.find(e=>e.id===t.epicId)?.name??'Épique'}</span>}</div>
+              <p className="task-dates">Mis à la corbeille par {t.trashedBy||'inconnu'} le {t.trashedAt?minuteDate(t.trashedAt):''}</p>
+              {t.trashReason&&<p className="preserve">Raison : {t.trashReason}</p>}
+              {writable&&<div className="actions">
+                <button type="button" className="soft" disabled={busy} onClick={()=>void trashAction(t,'restore')}>Restaurer</button>
+                {access?.kind!=='assistant'&&<button type="button" className="soft danger" disabled={busy} onClick={()=>void trashAction(t,'delete')}>Supprimer définitivement</button>}
+              </div>}
+            </li>)}
+          </ul>}
+        </section>}
         {view==='memory'&&workspace&&<section className="panel memory">
           {workspace.memory.length===0?<p className="empty">Aucune note pour ce projet.</p>:workspace.memory.map(m=><article key={m.id} id={'note-'+m.id} tabIndex={-1}><span className="badge">{kindLabels[m.kind]}</span><h2>{m.title}</h2><p className="preserve">{m.notes}</p>{m.source&&<p className="preserve">Source : {m.source}</p>}<small>{m.author} · {new Date(m.createdAt).toLocaleDateString('fr-FR')}</small>{writable&&<button type="button" className="text-button" onClick={()=>edit({kind:'memory',item:m})}>Corriger la note</button>}{m.revision>1&&<MemoryHistory key={m.revision} note={m} workspace={workspace} request={api}/>}</article>)}
         </section>}
       </>}
     </main>
-    {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy} access={access} ownerKey={key} removeImage={removeImage} link={linkTask}/>}
+    {editor&&<Dialog editor={editor} workspace={workspace} projects={projects} close={()=>setEditor(null)} submit={save} error={editError} busy={busy} access={access} ownerKey={key} removeImage={removeImage} link={linkTask} trash={t=>void trashTask(t)}/>}
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

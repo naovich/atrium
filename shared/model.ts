@@ -35,12 +35,12 @@ export type Priority = typeof priorities[number];
 export interface Project { revision:string; id:string; name:string; description:string; nextAction:string; links:string; archived:boolean; parentId:string|null; phaseInstructions:PhaseInstructions; requireReviewImage:boolean }
 export interface PortfolioProject extends Project { blockedCount:number; decisionCount:number }
 export interface Epic { revision:string; id:string; projectId:string; name:string; goal:string; criteria:string; priority:Priority; stage:EpicStage; closedAt:string|null; completionEvidence:string }
-export interface Task { revision:string; id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string; phaseInstructions:PhaseInstructions; createdAt:string; statusChangedAt:string }
+export interface Task { revision:string; id:string; code:string; sortOrder:number; projectId:string; epicId:string|null; name:string; description:string; criteria:string; evidence:string; nextAction:string; priority:Priority; status:Stage; blocked:boolean; needsDecision:boolean; assignee:string; version:string; phaseInstructions:PhaseInstructions; createdAt:string; statusChangedAt:string; trashedAt:string|null; trashedBy:string; trashReason:string }
 export type TaskChangeValue = string | boolean | null;
 export type TaskChange = {before:TaskChangeValue;after:TaskChangeValue};
 /** `automation`: a change Atrium made by itself (AT-265 automatic move to En revue IA). */
 export type TaskAuditSource = 'local' | 'owner_key' | 'assistant' | 'human' | 'automation';
-export type TaskAuditKind = 'created' | 'updated' | 'reviewed';
+export type TaskAuditKind = 'created' | 'updated' | 'reviewed' | 'trashed' | 'restored';
 export interface TaskAuditEvent { id:string; taskId:string; actorName:string; source:TaskAuditSource; kind:TaskAuditKind; changes:Record<string,TaskChange>; createdAt:string; keyId?:string|null; keyName?:string|null }
 export const reviewKinds = ['human','ai'] as const;
 export type ReviewKind = typeof reviewKinds[number];
@@ -66,7 +66,7 @@ export function waitingOn<T extends Pick<Task,'id'|'status'>>(task:Pick<Task,'id
   const prerequisites=new Set(links.filter(l=>l.taskId===task.id).map(l=>l.dependsOnId));
   return tasks.filter(t=>prerequisites.has(t.id)&&t.status!=='done');
 }
-export interface Workspace { project:Project; originDraftId?:string; parent:ProjectRef|null; children:ProjectRef[]; dependencies:ProjectRef[]; epics:Epic[]; tasks:Task[]; taskDependencies:TaskDependency[]; reviews:Review[]; attachments:Attachment[]; memory:Memory[] }
+export interface Workspace { project:Project; originDraftId?:string; parent:ProjectRef|null; children:ProjectRef[]; dependencies:ProjectRef[]; epics:Epic[]; tasks:Task[]; /** AT-542: tickets in the trash, most recent first; never in `tasks`. */ trash:Task[]; taskDependencies:TaskDependency[]; reviews:Review[]; attachments:Attachment[]; memory:Memory[] }
 
 
 export interface Repository { id:string; projectId:string; provider:RepositoryProvider; name:string; branch:string; private:boolean; lastSyncAt:string|null }

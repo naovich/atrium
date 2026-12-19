@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { automationActor } from '../shared/model';
 import { titleNamesCode } from '../shared/git-proof';
 import { alerts, gitEvents, tasks, taskAudit } from './schema';
@@ -38,7 +38,7 @@ const prLabel=(event:Pick<GitEvent,'link'>)=>event.link.includes('/-/merge_reque
 export async function autoReviewFromPullRequest(tx:AlertTransaction,watch:Alerts,projectId:string,event:GitEvent,previousStatus:string|undefined){
   if(event.kind!=='pull_request'||previousStatus===event.status)return 0;
   if(!['open','merged','closed'].includes(event.status))return 0;
-  const candidates=await tx.select().from(tasks).where(and(eq(tasks.projectId,projectId),
+  const candidates=await tx.select().from(tasks).where(and(eq(tasks.projectId,projectId),isNull(tasks.trashedAt),
     event.status==='closed'?sql`${tasks.status} in ('doing','ai_review')`:eq(tasks.status,'doing'))).for('update');
   const named=candidates.filter(task=>titleNamesCode(event.title,task.code)||task.evidence.includes(event.link));
   let moved=0;
