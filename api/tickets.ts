@@ -1,5 +1,5 @@
 import { BadRequestException, Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { priorities, stages } from '../shared/model';
 import { AccessGuard, visibleProjects, type Actor } from './projects';
@@ -44,6 +44,8 @@ export class TicketsController{
       // Same perimeter as GET /api/projects: a scoped account only sees its projects.
       visibleProjects(req.actor),
       includeArchived?undefined:eq(projects.archived,false),
+      // AT-542: tickets in the trash are not listed.
+      isNull(tasks.trashedAt),
       status?inArray(tasks.status,status):undefined,
       projectId?eq(tasks.projectId,projectId):undefined,
       priority?inArray(tasks.priority,priority):undefined,

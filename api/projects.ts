@@ -48,18 +48,25 @@ function withWaiting(guidance:PhaseGuidance,waiting:TaskLink[]):PhaseGuidance&{w
 type Db=Pick<Awaited<Storage['db']>,'select'>;
 async function dependencyLinks(db:Db,projectId:string){
   return db.select({taskId:taskDependencies.taskId,dependsOnId:taskDependencies.dependsOnId,author:taskDependencies.author,source:taskDependencies.source,createdAt:taskDependencies.createdAt})
-    .from(taskDependencies).innerJoin(tasks,eq(tasks.id,taskDependencies.taskId)).where(eq(tasks.projectId,projectId))
+    .from(taskDependencies).innerJoin(tasks,eq(tasks.id,taskDependencies.taskId))
+    // AT-542: a link to or from a ticket in the trash is kept for a restore but no longer counts.
+    .where(and(eq(tasks.projectId,projectId),isNull(tasks.trashedAt),sql`not exists (select 1 from ${tasks} as other where other.id = ${taskDependencies.dependsOnId} and other.trashed_at is not null)`))
     .orderBy(asc(taskDependencies.createdAt),asc(taskDependencies.taskId),asc(taskDependencies.dependsOnId));
 }
 /** Prerequisites (dependsOn) and dependents (blocks) of one task, with their current status. */
 async function linksOf(db:Db,taskId:string){
   const fields={id:tasks.id,code:tasks.code,name:tasks.name,status:tasks.status};
   const [dependsOn,blocks]=await Promise.all([
-    db.select(fields).from(taskDependencies).innerJoin(tasks,eq(tasks.id,taskDependencies.dependsOnId)).where(eq(taskDependencies.taskId,taskId)).orderBy(asc(tasks.sortOrder),asc(tasks.id)),
-    db.select(fields).from(taskDependencies).innerJoin(tasks,eq(tasks.id,taskDependencies.taskId)).where(eq(taskDependencies.dependsOnId,taskId)).orderBy(asc(tasks.sortOrder),asc(tasks.id)),
+    db.select(fields).from(taskDependencies).innerJoin(tasks,eq(tasks.id,taskDependencies.dependsOnId)).where(and(eq(taskDependencies.taskId,taskId),isNull(tasks.trashedAt))).orderBy(asc(tasks.sortOrder),asc(tasks.id)),
+    db.select(fields).from(taskDependencies).innerJoin(tasks,eq(tasks.id,taskDependencies.taskId)).where(and(eq(taskDependencies.dependsOnId,taskId),isNull(tasks.trashedAt))).orderBy(asc(tasks.sortOrder),asc(tasks.id)),
   ]);
   return {dependsOn:dependsOn.map(linkOf),blocks:blocks.map(linkOf),waitingOn:dependsOn.filter(t=>t.status!=='done').map(linkOf)};
 }
+/** AT-542: a ticket in the trash is read-only until someone restores it. */
+export function notTrashed(task:{trashedAt:Date|null;code:string}){
+  if(task.trashedAt)throw new ConflictException(task.code+' est à la corbeille : restaure-le d’abord (restore_task).');
+}
+const trashInput=z.strictObject({reason:z.string().trim().max(2000).optional(),expectedRevision:revisionInput.optional()});
 const refFields={id:projects.id,name:projects.name,archived:projects.archived};
 const epicInput = z.strictObject({ name:title, goal:details.optional(), criteria:details.optional(), priority:z.enum(priorities).optional(), stage:z.enum(epicStages).optional() });
 const epicCompletion=z.discriminatedUnion('closed',[
@@ -244,7 +251,7 @@ export class AtriumController {
   }
   private async checkEpicBacklog(tx:ProjectTransaction,projectId:string,epicId:string){
     const [committed]=await tx.select({id:tasks.id}).from(tasks)
-      .where(and(eq(tasks.projectId,projectId),eq(tasks.epicId,epicId),notInArray(tasks.status,['backlog','done']))).limit(1);
+      .where(and(eq(tasks.projectId,projectId),eq(tasks.epicId,epicId),notInArray(tasks.status,['backlog','done']),isNull(tasks.trashedAt))).limit(1);
     if(committed)throw new ConflictException('Remets d’abord au backlog les tickets engagés de cet épic, ou termine-les.');
   }
 
@@ -290,7 +297,7 @@ export class AtriumController {
       project:projects,
       blockedCount:sql<number>`count(${tasks.id}) filter (where ${tasks.blocked} and ${tasks.status} <> 'backlog')`.mapWith(Number),
       decisionCount:sql<number>`count(${tasks.id}) filter (where ${tasks.needsDecision})`.mapWith(Number),
-    }).from(projects).leftJoin(tasks,and(eq(tasks.projectId,projects.id),sql`${tasks.status} <> 'done'`))
+    }).from(projects).leftJoin(tasks,and(eq(tasks.projectId,projects.id),sql`${tasks.status} <> 'done'`,isNull(tasks.trashedAt)))
       .where(visible).groupBy(projects.id).orderBy(asc(projects.archived),desc(projects.createdAt),asc(projects.name));
     return rows.map(({project:p,...counts})=>({...withRevision(p),...counts,parentId:p.parentId&&allowed(req.actor,p.parentId)?p.parentId:null}));
   }
@@ -350,7 +357,7 @@ export class AtriumController {
     const project=await this.loadProject(id),db=await this.db;
     const visible=visibleProjects(req.actor);
     const parentId=project.parentId&&allowed(req.actor,project.parentId)?project.parentId:null;
-    const [epicRows,taskRows,memory,parentRows,children,dependencies,taskLinks]=await Promise.all([
+    const [epicRows,allRows,memory,parentRows,children,dependencies,taskLinks]=await Promise.all([
       db.select().from(epics).where(eq(epics.projectId,id)).orderBy(asc(epics.createdAt),asc(epics.id)),
       db.select().from(tasks).where(eq(tasks.projectId,id)).orderBy(asc(tasks.sortOrder),asc(tasks.id)),
       db.select().from(projectMemory).where(eq(projectMemory.projectId,id)).orderBy(desc(projectMemory.createdAt)),
@@ -360,12 +367,14 @@ export class AtriumController {
         .where(and(eq(projectDependencies.projectId,id),visible)).orderBy(asc(projects.name)),
       dependencyLinks(db,id),
     ]);
+    // AT-542: tickets in the trash leave every list; they are only returned under `trash`.
+    const trash=allRows.filter(t=>t.trashedAt).sort((a,b)=>+b.trashedAt!-+a.trashedAt!),taskRows=allRows.filter(t=>!t.trashedAt);
     const reviewRows=taskRows.length ? await db.select().from(reviews).where(inArray(reviews.taskId,taskRows.map(t=>t.id))).orderBy(desc(reviews.createdAt)) : [];
     const {data:_data,...attachmentFields}=getTableColumns(attachments);
     const attachmentRows=taskRows.length ? await db.select(attachmentFields).from(attachments).where(inArray(attachments.taskId,taskRows.map(t=>t.id))).orderBy(asc(attachments.createdAt),asc(attachments.id)) : [];
     const [origin]=managesPortfolio(req.actor)?await (await this.db).select({id:projectDrafts.id}).from(projectDrafts)
       .where(eq(projectDrafts.projectId,project.id)).limit(1):[];
-    return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), taskDependencies:taskLinks, reviews:reviewRows.map(keyNames()), attachments:attachmentRows, memory };
+    return { ...(origin?{originDraftId:origin.id}:{}), project:{...withRevision(project),parentId}, parent:parentRows[0]??null, children, dependencies, epics:epicRows.map(withRevision), tasks:taskRows.map(withRevision), trash:trash.map(withRevision), taskDependencies:taskLinks, reviews:reviewRows.map(keyNames()), attachments:attachmentRows, memory };
   }
   @Get(':projectId/report') async report(@Param('projectId') id:string,@Req() req:AtriumRequest) {
     const workspace=await this.read(id,req),db=await this.db;
@@ -441,7 +450,7 @@ export class AtriumController {
       if(input.closed){
         if(!current.criteria.trim())throw new BadRequestException('Renseigne les critères de fin de l’épic avant de le terminer.');
         // Backlog ideas stay attached for later and do not hold back the closure.
-        const [open]=await tx.select({id:tasks.id}).from(tasks).where(and(eq(tasks.projectId,id),eq(tasks.epicId,current.id),notInArray(tasks.status,['done','backlog']))).limit(1);
+        const [open]=await tx.select({id:tasks.id}).from(tasks).where(and(eq(tasks.projectId,id),eq(tasks.epicId,current.id),notInArray(tasks.status,['done','backlog']),isNull(tasks.trashedAt))).limit(1);
         if(open)throw new ConflictException('Termine les tâches de l’épic avant de clôturer ses critères.');
       }
       const [saved]=await tx.update(epics).set(input.closed?{closedAt:current.closedAt??new Date(),completionEvidence:input.evidence}:{closedAt:null,completionEvidence:''}).where(where).returning();
@@ -488,6 +497,7 @@ export class AtriumController {
       const project=await this.lockBacklog(tx,id);
       const [current]=await tx.select().from(tasks).where(where).for('update');
       if(!current)throw new NotFoundException('Tâche introuvable.');
+      notTrashed(current);
       if(expectedStatus&&current.status!==expectedStatus)throw new ConflictException('Le statut a changé entre-temps. Le tableau va être actualisé.');
       checkRevision(current,expectedRevision,req.actor.kind==='human');
       const merged=phaseInstructions&&mergeInstructions(current.phaseInstructions,phaseInstructions);
@@ -529,12 +539,13 @@ export class AtriumController {
       const scope=eq(tasks.projectId,id);
       const [current]=await tx.select().from(tasks).where(and(scope,eq(tasks.id,target)));
       if(!current)throw new NotFoundException('Tâche introuvable.');
+      notTrashed(current);
       checkRevision(current,expectedRevision,req.actor.kind==='human');
       const sibling=current.epicId?eq(tasks.epicId,current.epicId):isNull(tasks.epicId);
       const comparison=direction==='up'?sql`${tasks.sortOrder} < ${current.sortOrder}`:sql`${tasks.sortOrder} > ${current.sortOrder}`;
       // AT-274: the neighbour is the next sibling the person sees, which may skip tickets hidden by the backlog filter;
       // swapping with it keeps the hidden tickets where they are.
-      const [neighbor]=await tx.select().from(tasks).where(and(scope,sibling,comparison,eq(tasks.id,neighborId)));
+      const [neighbor]=await tx.select().from(tasks).where(and(scope,sibling,comparison,eq(tasks.id,neighborId),isNull(tasks.trashedAt)));
       if(!neighbor)throw new ConflictException('L’ordre a changé entre-temps. Actualise le backlog.');
       checkRevision(neighbor,expectedNeighborRevision,req.actor.kind==='human');
       const swap=async (a:typeof current,b:typeof current)=>{
@@ -573,6 +584,7 @@ export class AtriumController {
       // The project row lock serializes link changes, so two concurrent links cannot close a loop together.
       await this.lockBacklog(tx,projectId);
       const [task,prerequisite]=[await this.findTask(tx,projectId,ref),await this.findTask(tx,projectId,dependsOn)];
+      notTrashed(task);notTrashed(prerequisite);
       if(task.id===prerequisite.id)throw new BadRequestException('Un ticket ne peut pas dépendre de lui-même.');
       const links=await dependencyLinks(tx,projectId);
       if(links.some(l=>l.taskId===task.id&&l.dependsOnId===prerequisite.id))return {linked:true,...await linksOf(tx,task.id)};
@@ -611,6 +623,53 @@ export class AtriumController {
       return {linked:false,...await linksOf(tx,task.id)};
     });
   }
+  /** AT-542: people and assistants put a ticket in the trash; it keeps its status, epic and place for a restore. */
+  @HumanEdit()
+  @Post(':projectId/tasks/:taskId/trash') async trashTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Body() body:unknown,@Req() req:AtriumRequest){
+    const projectId=parse(uuid,id),ref=parse(taskRef,taskId),{reason,expectedRevision}=parse(trashInput,body??{});
+    await this.loadProject(projectId);
+    return (await this.db).transaction(async tx=>{
+      await this.lockBacklog(tx,projectId);
+      const found=await this.findTask(tx,projectId,ref);
+      const [current]=await tx.select().from(tasks).where(eq(tasks.id,found.id)).for('update');
+      if(current.trashedAt)return {trashed:true,task:withRevision(current)};
+      checkRevision(current,expectedRevision,req.actor.kind==='human');
+      const actor=auditFields(req.actor);
+      const [saved]=await tx.update(tasks).set({trashedAt:sql`clock_timestamp()`,trashedBy:actor.actorName,trashReason:reason??''}).where(eq(tasks.id,current.id)).returning();
+      await tx.insert(taskAudit).values({taskId:saved.id,kind:'trashed',...actor,changes:{trash:{before:null,after:reason||'Mis à la corbeille'}}});
+      return {trashed:true,task:withRevision(saved)};
+    });
+  }
+  @HumanEdit()
+  @Post(':projectId/tasks/:taskId/restore') async restoreTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Req() req:AtriumRequest){
+    const projectId=parse(uuid,id),ref=parse(taskRef,taskId);
+    await this.loadProject(projectId);
+    return (await this.db).transaction(async tx=>{
+      await this.lockBacklog(tx,projectId);
+      const found=await this.findTask(tx,projectId,ref);
+      const [current]=await tx.select().from(tasks).where(eq(tasks.id,found.id)).for('update');
+      if(!current.trashedAt)return {trashed:false,task:withRevision(current)};
+      const [saved]=await tx.update(tasks).set({trashedAt:null,trashedBy:'',trashReason:''}).where(eq(tasks.id,current.id)).returning();
+      // Back in an epic closed (or put back to the backlog) meanwhile: an open ticket reopens it, as when one is added.
+      await this.reopenEpicFor(tx,projectId,saved.epicId,saved.status);
+      await tx.insert(taskAudit).values({taskId:saved.id,kind:'restored',...auditFields(req.actor),changes:{trash:{before:current.trashReason||'Mis à la corbeille',after:null}}});
+      return {trashed:false,task:withRevision(saved)};
+    });
+  }
+  /** AT-542: only a person deletes a ticket for good, and only from the trash. Reviews, history, images and links go with it; its code is never reused. */
+  @HumanEdit()
+  @Delete(':projectId/tasks/:taskId') async deleteTask(@Param('projectId') id:string,@Param('taskId') taskId:string,@Req() req:AtriumRequest){
+    if(req.actor.kind==='assistant')throw new ForbiddenException('Seule une personne peut supprimer définitivement un ticket. Utilise trash_task pour le mettre à la corbeille.');
+    const projectId=parse(uuid,id),ref=parse(taskRef,taskId);
+    await this.loadProject(projectId);
+    return (await this.db).transaction(async tx=>{
+      await this.lockBacklog(tx,projectId);
+      const found=await this.findTask(tx,projectId,ref);
+      if(!found.trashedAt)throw new ConflictException('Mets d’abord '+found.code+' à la corbeille : la suppression définitive se fait depuis la corbeille.');
+      await tx.delete(tasks).where(eq(tasks.id,found.id));
+      return {deleted:true,id:found.id,code:found.code};
+    });
+  }
   @Get(':projectId/tasks/:taskId/history') async taskHistory(@Param('projectId') id:string,@Param('taskId') taskId:string,@Query('page') query:unknown){
     const task=await this.loadTask(id,taskId),page=parse(historyPage,query),size=30;
     const entries=await (await this.db).select().from(taskAudit).where(eq(taskAudit.taskId,task.id))
@@ -626,6 +685,7 @@ export class AtriumController {
     return (await this.db).transaction(async tx=>{
       const found=await this.findTask(tx,projectId,ref);
       const [current]=await tx.select().from(tasks).where(eq(tasks.id,found.id)).for('update');
+      notTrashed(current);
       const kind=actor.kind==='assistant'?'ai' as const:'human' as const;
       const reviewer=actor.kind==='owner'?data.reviewer!:actor.name;
       const selfReview=kind==='ai'&&(await this.cycleActors(tx,current.id)).includes(reviewer);

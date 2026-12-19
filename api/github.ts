@@ -1,7 +1,7 @@
 import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Headers, HttpCode, Injectable, NotFoundException, Param, Patch, Post, Req, ServiceUnavailableException, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { EvidenceObservation, EvidenceSnapshot } from './evidence-source';
 import { gitLabEvidence, gitLabRepoName } from './gitlab';
@@ -108,7 +108,7 @@ export class GitHub {
     await this.ensureProject(id);
     const db=await this.storage.db;
     const rows=await db.select().from(repositories).where(eq(repositories.projectId,id)).orderBy(repositories.name);
-    const tickets=await db.select({id:tasks.id,code:tasks.code,name:tasks.name,evidence:tasks.evidence}).from(tasks).where(eq(tasks.projectId,id)).orderBy(tasks.code,tasks.id);
+    const tickets=await db.select({id:tasks.id,code:tasks.code,name:tasks.name,evidence:tasks.evidence}).from(tasks).where(and(eq(tasks.projectId,id),isNull(tasks.trashedAt))).orderBy(tasks.code,tasks.id);
     // Keep serving a short timeline, but retrieve matching proof beyond that window.
     // Scope both lookups to current project ownership (including concurrent moves).
     const ownRepos=db.select({id:repositories.id}).from(repositories).where(eq(repositories.projectId,id));

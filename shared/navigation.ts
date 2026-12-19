@@ -1,4 +1,4 @@
-const sections = { project:'', backlog:'backlog', board:'taches', memory:'memoire', git:'git', alerts:'alertes' } as const;
+const sections = { project:'', backlog:'backlog', board:'taches', memory:'memoire', git:'git', alerts:'alertes', trash:'corbeille' } as const;
 
 export type ProjectView = keyof typeof sections;
 export type View = 'portfolio' | ProjectView;

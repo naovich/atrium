@@ -262,3 +262,7 @@ dialog.image-zoom img { display:block; max-width:100%; max-height:calc(94dvh - 4
 .task-links li { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
 .task-links .hint { @apply text-muted text-xs; }
 .notice.warning { color:var(--ui-warning); background:var(--ui-warning-bg); }
+/* AT-542: trash */
+.dialog-foot-start { margin-right:auto; }
+.danger { color:var(--ui-danger); }
+.trash-list { @apply grid gap-3 list-none p-0; }
