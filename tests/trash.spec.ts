@@ -18,7 +18,7 @@ async function post(request:Request,path:string,data:object){
 
 test('corbeille : retirer, restaurer à sa place, liens neutralisés, suppression réservée aux personnes',async ({request})=>{
   const base='/api/projects/'+sharedProject;
-  const epic=await post(request,'/'+sharedProject+'/epics',{name:'Épique corbeille'});
+  const epic=await post(request,'/'+sharedProject+'/epics',{name:'Épique corbeille',criteria:'Fin'});
   const a=await post(request,'/'+sharedProject+'/tasks',{name:'Ticket à jeter',epicId:epic.id,status:'doing'});
   const b=await post(request,'/'+sharedProject+'/tasks',{name:'Ticket qui en dépend'});
   expect((await request.post(base+'/tasks/'+b.id+'/dependencies',{headers:owner,data:{dependsOn:a.code}})).status()).toBe(201);
@@ -57,10 +57,15 @@ test('corbeille : retirer, restaurer à sa place, liens neutralisés, suppressio
   expect((await request.post(base+'/tasks/'+a.id+'/restore',{headers:reader})).status()).toBe(403);
   expect((await request.post(base+'/tasks/'+b.id+'/trash',{headers:reader,data:{}})).status()).toBe(403);
 
+  // A ticket in the trash does not hold back the closure of its epic; restoring it reopens the epic.
+  const {epics}=await (await request.get(base,{headers:owner})).json();
+  const closed=await request.patch(base+'/epics/'+epic.id+'/completion',{headers:owner,data:{closed:true,evidence:'ok',expectedRevision:epics.find((e:Made)=>e.id===epic.id).revision}});
+  expect(closed.status(),await closed.text()).toBe(200);
   // An AI restores it: same status, epic and place; the link counts again.
   const restored=await request.post(base+'/tasks/'+a.id+'/restore',{headers:agent});
   expect(restored.status(),await restored.text()).toBe(201);
   expect((await restored.json()).task).toMatchObject({trashedAt:null,status:'doing',epicId:epic.id,sortOrder:a.sortOrder});
+  expect((await (await request.get(base,{headers:owner})).json()).epics.find((e:Made)=>e.id===epic.id).closedAt).toBeNull();
   expect((await (await request.get(base+'/tasks/'+b.id,{headers:owner})).json()).waitingOn.map((t:Made)=>t.code)).toEqual([a.code]);
   const history=await (await request.get(base+'/tasks/'+a.id+'/history',{headers:owner})).json();
   expect(history.entries[0]).toMatchObject({kind:'restored',actorName:'IA (test nominatif)'});

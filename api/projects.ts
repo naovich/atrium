@@ -251,7 +251,7 @@ export class AtriumController {
   }
   private async checkEpicBacklog(tx:ProjectTransaction,projectId:string,epicId:string){
     const [committed]=await tx.select({id:tasks.id}).from(tasks)
-      .where(and(eq(tasks.projectId,projectId),eq(tasks.epicId,epicId),notInArray(tasks.status,['backlog','done']))).limit(1);
+      .where(and(eq(tasks.projectId,projectId),eq(tasks.epicId,epicId),notInArray(tasks.status,['backlog','done']),isNull(tasks.trashedAt))).limit(1);
     if(committed)throw new ConflictException('Remets d’abord au backlog les tickets engagés de cet épic, ou termine-les.');
   }
 
@@ -450,7 +450,7 @@ export class AtriumController {
       if(input.closed){
         if(!current.criteria.trim())throw new BadRequestException('Renseigne les critères de fin de l’épic avant de le terminer.');
         // Backlog ideas stay attached for later and do not hold back the closure.
-        const [open]=await tx.select({id:tasks.id}).from(tasks).where(and(eq(tasks.projectId,id),eq(tasks.epicId,current.id),notInArray(tasks.status,['done','backlog']))).limit(1);
+        const [open]=await tx.select({id:tasks.id}).from(tasks).where(and(eq(tasks.projectId,id),eq(tasks.epicId,current.id),notInArray(tasks.status,['done','backlog']),isNull(tasks.trashedAt))).limit(1);
         if(open)throw new ConflictException('Termine les tâches de l’épic avant de clôturer ses critères.');
       }
       const [saved]=await tx.update(epics).set(input.closed?{closedAt:current.closedAt??new Date(),completionEvidence:input.evidence}:{closedAt:null,completionEvidence:''}).where(where).returning();
@@ -650,6 +650,8 @@ export class AtriumController {
       const [current]=await tx.select().from(tasks).where(eq(tasks.id,found.id)).for('update');
       if(!current.trashedAt)return {trashed:false,task:withRevision(current)};
       const [saved]=await tx.update(tasks).set({trashedAt:null,trashedBy:'',trashReason:''}).where(eq(tasks.id,current.id)).returning();
+      // Back in an epic closed (or put back to the backlog) meanwhile: an open ticket reopens it, as when one is added.
+      await this.reopenEpicFor(tx,projectId,saved.epicId,saved.status);
       await tx.insert(taskAudit).values({taskId:saved.id,kind:'restored',...auditFields(req.actor),changes:{trash:{before:current.trashReason||'Mis à la corbeille',after:null}}});
       return {trashed:false,task:withRevision(saved)};
     });
