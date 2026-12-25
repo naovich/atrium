@@ -129,7 +129,7 @@ Aucune notification externe ni livraison de rapport hors de l’application n’
 
 ### Tester sur un vrai PostgreSQL
 
-Le job CI **postgres-integration** lance exactement la même suite Playwright avec un PostgreSQL 17 jetable. Pour le reproduire, définir `ATRIUM_TEST_POSTGRES_URL` vers une **base dédiée vierge** avant `npm test` : les migrations et les données de test s’appliquent à cette base. Sans cette variable, l’exécution utilise PGlite. Pour éviter des conflits locaux, définir `ATRIUM_TEST_API_PORT` et `ATRIUM_TEST_WEB_PORT`.
+GitHub ne lance aucun test. Pour lancer la même suite Playwright sur un PostgreSQL 17 jetable, définir `ATRIUM_TEST_POSTGRES_URL` vers une **base dédiée vierge** avant `npm test` : les migrations et les données de test s’appliquent à cette base. Sans cette variable, l’exécution utilise PGlite. Pour éviter des conflits locaux, définir `ATRIUM_TEST_API_PORT` et `ATRIUM_TEST_WEB_PORT`.
 
 ## Relier GitLab.com en lecture seule (ATR-802)
 

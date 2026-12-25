@@ -32,9 +32,10 @@ Contrat remis par l’admin :
   la main sur Nginx et les certificats. Le workflow ne touche jamais au proxy.
   Lui signaler toute évolution d’alias, de port, d’en-têtes ou de limite d’envoi.
 
-## Déploiement d’un commit validé
+## Déploiement d’un commit de `main`
 
-Après une CI verte du dernier push de `main`, GitHub publie l’image GHCR
+GitHub ne lance aucun test : les lancer en local avant de pousser sur `main`
+(voir [Développement](../DEVELOPMENT.md)). Chaque push sur `main` publie l’image GHCR
 `ghcr.io/naovich/atrium:<SHA>`. Le job suivant, si activé, transfère
 uniquement le fichier Compose candidat au serveur, avec la clé d’hôte
 épinglée, et exécute le script versionné via SSH sans l’installer sur le VPS.
